@@ -162,6 +162,17 @@ final class LocationHelper: NSObject, CLLocationManagerDelegate {
         return (loc, name)
     }
 
+    /// "lat,lon" of a fix younger than 10 min (sent to the brain as X-Nova-Location), else nil.
+    func headerValue() -> String? {
+        let status = manager.authorizationStatus
+        if status == .notDetermined { manager.requestWhenInUseAuthorization(); return nil }
+        guard status == .authorizedWhenInUse || status == .authorizedAlways else { return nil }
+        let loc = lastFix ?? manager.location
+        manager.requestLocation()
+        guard let loc, Date().timeIntervalSince(loc.timestamp) < 600 else { return nil }
+        return String(format: "%.4f,%.4f", loc.coordinate.latitude, loc.coordinate.longitude)
+    }
+
     func locationManager(_ m: CLLocationManager, didUpdateLocations locs: [CLLocation]) { lastFix = locs.last }
     func locationManager(_ m: CLLocationManager, didFailWithError error: Error) {}
 
