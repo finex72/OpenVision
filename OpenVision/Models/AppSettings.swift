@@ -327,6 +327,12 @@ struct AppSettings: Codable, Equatable {
 
     // MARK: - Advanced Settings
 
+    /// Fast camera: periodically send a small frame to the Nova brain (off by default)
+    var fastCameraEnabled: Bool = false
+
+    /// Seconds between fast-camera frames
+    var fastCameraInterval: Double = 3.5
+
     /// Auto-reconnect on connection drop
     var autoReconnect: Bool = true
 
