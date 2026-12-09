@@ -38,7 +38,7 @@ enum MeetingSummarizer {
         var lastError: Error?
         for backend in candidates {
             do {
-                let english = !backend.canWriteLanguage(meeting.localeID)
+                let english = false
                 if let summary = try await summarize(transcript, localeID: meeting.localeID,
                                                      writeInEnglish: english, with: backend) {
                     let name = backend.backendType.displayName
