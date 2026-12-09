@@ -33,7 +33,7 @@ enum CloudChat {
         if let imageData {
             let dataURL = "data:image/jpeg;base64,\(imageData.base64EncodedString())"
             userContent = [
-                ["type": "text", "text": text.isEmpty ? "Describe what you see." : text],
+                ["type": "text", "text": text.isEmpty ? "Was siehst du?" : text],
                 ["type": "image_url", "image_url": ["url": dataURL]]
             ]
         } else {
