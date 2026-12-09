@@ -13,6 +13,7 @@ struct MainTabView: View {
     // MARK: - State
 
     @State private var selectedTab: Tab = .voice
+    @Environment(\.scenePhase) private var scenePhase
 
     // MARK: - Tab Enum
 
@@ -21,6 +22,7 @@ struct MainTabView: View {
         case meetings = "Meetings"
         case history = "History"
         case settings = "Settings"
+        case nova = "Nova"
 
         var icon: String {
             switch self {
@@ -28,6 +30,7 @@ struct MainTabView: View {
             case .meetings: return "note.text"
             case .history: return "clock.fill"
             case .settings: return "gearshape.fill"
+            case .nova: return "sparkles"
             }
         }
 
@@ -37,6 +40,7 @@ struct MainTabView: View {
             case .meetings: return "note.text"
             case .history: return "clock.fill"
             case .settings: return "gearshape.fill"
+            case .nova: return "sparkles"
             }
         }
     }
@@ -66,6 +70,13 @@ struct MainTabView: View {
                 }
                 .tag(Tab.history)
 
+            // Nova Tab
+            NovaTabView()
+                .tabItem {
+                    Label(Tab.nova.rawValue, systemImage: Tab.nova.icon)
+                }
+                .tag(Tab.nova)
+
             // Settings Tab
             SettingsView()
                 .tabItem {
@@ -74,6 +85,11 @@ struct MainTabView: View {
                 .tag(Tab.settings)
         }
         .tint(Theme.accent)
+        // Fast-Kamera: läuft nur bei aktiver App und eingeschaltetem Schalter; jede Änderung startet die Schleife neu.
+        .task(id: "\(settingsManager.settings.fastCameraEnabled)-\(settingsManager.settings.fastCameraInterval)-\(scenePhase == .active)") {
+            guard scenePhase == .active, settingsManager.settings.fastCameraEnabled else { return }
+            await FastCameraService.run(settings: settingsManager, glasses: glassesManager)
+        }
         .onAppear {
             // Customize tab bar appearance for dark mode
             let appearance = UITabBarAppearance()
