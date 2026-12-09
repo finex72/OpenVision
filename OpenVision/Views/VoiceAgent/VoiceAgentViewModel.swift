@@ -922,8 +922,9 @@ final class VoiceAgentViewModel: ObservableObject {
         // Matched on WORDS, not substrings: `.contains("stop")` treated "what's on the desktop"
         // as a stop command and killed the session mid-question.
         let commandWords = Set(lowerCommand.split(whereSeparator: { !$0.isLetter }).map(String.init))
-        let stopSingleWords: Set<String> = ["stop", "quiet", "silence", "enough"]
-        let stopPhrases = ["be quiet", "shut up", "ok stop", "okay stop", "stop talking", "stop it"]
+        let stopSingleWords: Set<String> = ["stop", "quiet", "silence", "enough", "stopp", "abbrechen"]
+        let stopPhrases = ["be quiet", "shut up", "ok stop", "okay stop", "stop talking", "stop it",
+                           "sei still", "sei ruhig", "das reicht", "ruhe jetzt"]
         let isStopCommand = (!commandWords.isDisjoint(with: stopSingleWords)
                              || stopPhrases.contains { lowerCommand.contains($0) })
                              && !lowerCommand.contains("video") && !lowerCommand.contains("stream")
@@ -980,7 +981,7 @@ final class VoiceAgentViewModel: ObservableObject {
             if visionPhrases.contains(where: { lowerCommand.contains($0) }),
                !lowerCommand.contains("photo") && !lowerCommand.contains("picture") {
                 NSLog("[OV] vision question outside live mode — guiding instead of imageless model call")
-                speakResponse("I can't see anything right now. Say 'take a photo' for a quick look, or 'start live video' and I'll watch continuously.")
+                speakResponse("Ich sehe gerade nichts. Sag 'mach ein Foto' für einen kurzen Blick.")
                 return
             }
         }
@@ -1039,7 +1040,10 @@ final class VoiceAgentViewModel: ObservableObject {
                             "capture a photo", "capture photo", "snap a photo", "snap a picture",
                             "what do you see", "what are you looking at", "look at this",
                             "what's in front of me", "describe what you see", "what is this",
-                            "what am i looking at", "can you see"]
+                            "what am i looking at", "can you see",
+                            "was siehst du", "was ist das", "schau mal", "guck mal", "sieh dir das an", "lies mir",
+                            "schau und sag", "schaue und sage", "was steht da", "mach ein foto", "speisekarte",
+                            "welches auto", "was kostet das", "merk dir das hier", "übersetz das", "was hätte ich", "das brett"]
 
         let isPhotoCommand = photoKeywords.contains { lowerCommand.contains($0) }
 
@@ -1320,7 +1324,8 @@ final class VoiceAgentViewModel: ObservableObject {
         // describing, it doesn't simply stop". Silence everything, stay in live mode ("stop
         // video" remains the phrase that exits).
         let stopWords: Set<String> = ["stop", "stop it", "stop talking", "be quiet", "quiet",
-                                      "shut up", "enough", "cancel", "silence"]
+                                      "shut up", "enough", "cancel", "silence",
+                                      "stopp", "ruhe", "genug", "sei still", "abbrechen"]
         if stopWords.contains(lower.trimmingCharacters(in: .whitespacesAndNewlines)) {
             NSLog("[OV] live: bare stop — silencing, staying in live mode")
             MetricsCollector.shared.markInterrupted()
@@ -1381,7 +1386,7 @@ final class VoiceAgentViewModel: ObservableObject {
             // Counted so a flaky glasses stream is visible in the events panel; the spoken
             // apology still counts as a delivered reply (success = delivered, not correct).
             MetricsCollector.shared.count("live_frame_unavailable")
-            speakResponse("I couldn't get a clear view just now — hold still a second and ask again.")
+            speakResponse("Ich habe gerade kein klares Bild bekommen. Halt kurz still und frag noch einmal.")
             agentState = .liveVideo
             return
         }
@@ -1424,7 +1429,7 @@ final class VoiceAgentViewModel: ObservableObject {
                                                            includeHistory: sameSceneAsLastExchange)
         } catch {
             print("[VoiceAgent] Local live video inference failed: \(error)")
-            speakResponse("Sorry, that didn't work. \(error.localizedDescription)")
+            speakResponse("Entschuldige, das hat nicht geklappt. \(error.localizedDescription)")
         }
         if isLiveVideoMode { agentState = .liveVideo }
     }
@@ -1792,7 +1797,7 @@ final class VoiceAgentViewModel: ObservableObject {
         let triggers = [
             "take a picture of this", "take a photo of this", "take a picture", "take a photo",
             "take photo", "take picture", "capture a photo", "capture photo", "snap a photo",
-            "snap a picture", "go ahead and take"
+            "snap a picture", "go ahead and take", "mach ein foto von", "mach ein foto"
         ]
         for t in triggers { s = s.replacingOccurrences(of: t, with: " ") }
         s = s.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1807,9 +1812,9 @@ final class VoiceAgentViewModel: ObservableObject {
             return s.count < 3 ? "What is this?" : s.prefix(1).uppercased() + s.dropFirst()
         }
         if s.count < 3 {
-            return "What is the main object in this image? Name it specifically and describe its key visible details in 2–3 sentences."
+            return "Was ist auf dem Bild? Antworte auf Deutsch."
         }
-        return "Look closely at the image and answer specifically and concretely: \(s)"
+        return "Schau dir das Bild genau an und beantworte: \(s)"
     }
 
     // MARK: - POV Recording
@@ -2047,7 +2052,7 @@ final class VoiceAgentViewModel: ObservableObject {
                 return
             }
             agentState = isSessionActive ? .listening : .idle
-            speakResponse("This on-device model is text only. For camera questions, select SmolVLM2 as your local model, or switch to Gemini or OpenClaw in Settings.")
+            speakResponse("Dieses Modell auf dem Gerät kann nur Text. Wechsle in den Einstellungen auf ein anderes Modell, wenn du Kamerafragen stellen willst.")
             return
         }
         // Route the command. With Apple TTS, stream the answer: speak sentences as they generate.
@@ -2131,7 +2136,7 @@ final class VoiceAgentViewModel: ObservableObject {
             agentState = .thinking
             guard let image = await currentGlassesImage() else {
                 guard generation == conversationGeneration else { return }
-                speakResponse("I couldn't get a picture from the glasses. Make sure they're connected.")
+                speakResponse("Ich habe kein Bild von der Brille bekommen. Prüf, ob sie verbunden ist.")
                 return
             }
             guard generation == conversationGeneration else { return }
@@ -2141,12 +2146,12 @@ final class VoiceAgentViewModel: ObservableObject {
         case "remember":
             agentState = .thinking
             guard !intent.name.isEmpty else {
-                speakResponse("Sure — what's their name?")
+                speakResponse("Klar, wie heißt die Person?")
                 return
             }
             guard let image = await currentGlassesImage() else {
                 guard generation == conversationGeneration else { return }
-                speakResponse("I couldn't get a picture from the glasses. Make sure they're connected.")
+                speakResponse("Ich habe kein Bild von der Brille bekommen. Prüf, ob sie verbunden ist.")
                 return
             }
             guard generation == conversationGeneration else { return }
@@ -2243,7 +2248,7 @@ final class VoiceAgentViewModel: ObservableObject {
                 // Don't send a degraded text-only prompt to the model — that's what makes it
                 // reply "please provide an image". Tell the user directly and stop.
                 errorMessage = "Couldn't capture a photo (streaming: \(glassesManager.isStreaming ? "on" : "off"), registered: \(glassesManager.isRegistered ? "yes" : "no")). Try again."
-                speakResponse("I couldn't get a photo from the glasses. Please try again.")
+                speakResponse("Ich habe kein Foto von der Brille bekommen. Versuch es bitte noch einmal.")
             }
         } catch {
             print("[VoiceAgent] Failed to send: \(error)")
