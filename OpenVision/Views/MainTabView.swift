@@ -21,6 +21,7 @@ struct MainTabView: View {
         case meetings = "Meetings"
         case history = "History"
         case settings = "Settings"
+        case nova = "Nova"
 
         var icon: String {
             switch self {
@@ -28,6 +29,7 @@ struct MainTabView: View {
             case .meetings: return "note.text"
             case .history: return "clock.fill"
             case .settings: return "gearshape.fill"
+            case .nova: return "sparkles"
             }
         }
 
@@ -37,6 +39,7 @@ struct MainTabView: View {
             case .meetings: return "note.text"
             case .history: return "clock.fill"
             case .settings: return "gearshape.fill"
+            case .nova: return "sparkles"
             }
         }
     }
@@ -65,6 +68,13 @@ struct MainTabView: View {
                     Label(Tab.history.rawValue, systemImage: Tab.history.icon)
                 }
                 .tag(Tab.history)
+
+            // Nova Tab
+            NovaTabView()
+                .tabItem {
+                    Label(Tab.nova.rawValue, systemImage: Tab.nova.icon)
+                }
+                .tag(Tab.nova)
 
             // Settings Tab
             SettingsView()
