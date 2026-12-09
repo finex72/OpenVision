@@ -84,7 +84,17 @@ final class VoiceCommandService: ObservableObject {
 
     // MARK: - Speech Recognition
 
-    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))
+    /// Recognition language chosen in the Nova tab (UserDefaults "speechLocale", default de-DE).
+    private var storedRecognizer: SFSpeechRecognizer?
+    private var storedRecognizerID = ""
+    private var speechRecognizer: SFSpeechRecognizer? {
+        let id = UserDefaults.standard.string(forKey: "speechLocale") ?? "de-DE"
+        if storedRecognizer == nil || storedRecognizerID != id {
+            storedRecognizer = SFSpeechRecognizer(locale: Locale(identifier: id))
+            storedRecognizerID = id
+        }
+        return storedRecognizer
+    }
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
 
