@@ -51,11 +51,11 @@ final class TTSService: NSObject, ObservableObject {
         }
 
         // Fall back to default English voice
-        return AVSpeechSynthesisVoice(language: "en-US")
+        return AVSpeechSynthesisVoice(language: "de-DE")
     }
 
     /// Get all available voices for a language
-    static func availableVoices(for languageCode: String = "en") -> [AVSpeechSynthesisVoice] {
+    static func availableVoices(for languageCode: String = "de") -> [AVSpeechSynthesisVoice] {
         return AVSpeechSynthesisVoice.speechVoices()
             .filter { $0.language.hasPrefix(languageCode) }
             .sorted { v1, v2 in
