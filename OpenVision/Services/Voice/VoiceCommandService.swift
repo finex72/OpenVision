@@ -309,6 +309,7 @@ final class VoiceCommandService: ObservableObject {
     /// (short phrase) beats `.dictation` (long-form) for a quick wake word + command.
     private func configureRecognitionRequest(_ request: SFSpeechAudioBufferRecognitionRequest) {
         request.shouldReportPartialResults = true
+        if speechRecognizer?.supportsOnDeviceRecognition == true { request.requiresOnDeviceRecognition = true }
         request.taskHint = .search
         var phrases = ["Ok Vision", "Okay Vision", "Hey Vision", "Vision"]
         if !wakeWord.isEmpty { phrases.insert(wakeWord, at: 0) }
@@ -652,10 +653,15 @@ final class VoiceCommandService: ObservableObject {
     /// through the glasses) can't false-trigger a stop. Excludes "stop video/stream" — that's a
     /// live-video command handled elsewhere.
     private func isStopPhrase(_ text: String) -> Bool {
+        // Bare "Stopp" (whole phrase at most two words) stops even without the wake word.
+        let words = text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
+        if words.count <= 2, words.contains(where: { ["stopp", "stop", "ruhe"].contains($0) }),
+           !words.contains("video") { return true }
         guard detectWakeWord(in: text, bypassCooldown: true) else { return false }
         let lower = text.lowercased()
         if lower.contains("video") || lower.contains("stream") { return false }
-        let stopWords = ["stop", "be quiet", "shut up", "silence", "quiet", "enough", "cancel"]
+        let stopWords = ["stop", "be quiet", "shut up", "silence", "quiet", "enough", "cancel",
+                         "stopp", "sei still", "ruhe", "abbrechen", "das reicht"]
         return stopWords.contains { lower.contains($0) }
     }
 
