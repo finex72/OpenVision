@@ -49,6 +49,7 @@ final class OpenAIService: ObservableObject {
                 throw OpenAIError.badURL
             }
             let apiKey = settings.openAIAPIKey
+            let place = LocationHelper.shared.headerValue()
             reply = try await CloudChat.chatCompletionsReply(
                 text: text, imageData: imageData, model: settings.openAIModel, label: "OpenAI"
             ) { body in
@@ -56,6 +57,7 @@ final class OpenAIService: ObservableObject {
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+                if let place { request.setValue(place, forHTTPHeaderField: "X-Nova-Location") }
                 request.httpBody = body
                 request.timeoutInterval = 60
                 return try await CloudChat.dataWithRetry(for: request)
