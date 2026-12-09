@@ -1,0 +1,45 @@
+name: Build IPA
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Neuestes stabiles Xcode wählen
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)
+          echo "Nehme $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Werkzeuge und Metal-Toolchain
+        run: |
+          brew install xcodegen
+          xcodebuild -downloadComponent MetalToolchain
+
+      - name: Konfiguration (nur Platzhalter, keine Schlüssel)
+        run: |
+          cp Config.xcconfig.example Config.xcconfig
+          cp OpenVision/Config/Config.swift.example OpenVision/Config/Config.swift
+          sed -i '' 's/com.yourcompany.openvision/com.nova.glasses.x7k2q/; s/YOUR_TEAM_ID//' Config.xcconfig
+          xcodegen generate
+
+      - name: Bauen ohne Signatur
+        run: |
+          xcodebuild -project OpenVision.xcodeproj -scheme OpenVision -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build
+
+      - name: IPA packen
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/OpenVision.app Payload/
+          zip -qr OpenVision.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenVision-ipa
+          path: OpenVision.ipa
