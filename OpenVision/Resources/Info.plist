@@ -94,6 +94,9 @@
     <!-- Privacy - Usage Descriptions -->
 
     <!-- Microphone for voice input -->
+    <key>NSContactsUsageDescription</key>
+    <string>Nova schlägt Nummern aus deinen Kontakten nach, wenn du sagst: Ruf Mama an.</string>
+
     <key>NSMicrophoneUsageDescription</key>
     <string>OpenVision needs microphone access to hear your voice commands and have conversations with the AI assistant.</string>
 
