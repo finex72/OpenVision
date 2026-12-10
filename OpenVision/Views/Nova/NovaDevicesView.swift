@@ -28,6 +28,7 @@ struct NovaDevicesView: View {
     @EnvironmentObject var settingsManager: SettingsManager
     @EnvironmentObject var glassesManager: GlassesManager
     @AppStorage("speechLocale") private var speechLocale = "de-DE"
+    @AppStorage("speechEngine") private var speechEngine = "apple"
     @AppStorage(MusicTool.shortcutKey) private var musicShortcut = ""
 
     let openSheet: (NovaSheet) -> Void
@@ -196,6 +197,17 @@ struct NovaDevicesView: View {
                 NovaChip(text: "Deutsch", selected: speechLocale == "de-DE") { speechLocale = "de-DE" }
                 NovaChip(text: "English", selected: speechLocale == "en-US") { speechLocale = "en-US" }
                 NovaChip(text: "हिन्दी", selected: speechLocale == "hi-IN") { speechLocale = "hi-IN" }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 10)
+            NovaSettingRow(icon: "waveform.badge.mic", title: "Erkennung",
+                           detail: speechEngine == "brain"
+                               ? "Brain-Whisper: genauer, braucht den Groq-Schlüssel im Leitstand und etwas mehr Zeit."
+                               : "Apple: schnell und auf dem Gerät. Ist das Ergebnis leer, hilft das Brain automatisch.") { EmptyView() }
+                .padding(.top, 14)
+            HStack(spacing: 8) {
+                NovaChip(text: "Apple", selected: speechEngine != "brain") { speechEngine = "apple" }
+                NovaChip(text: "Brain-Whisper", selected: speechEngine == "brain") { speechEngine = "brain" }
                 Spacer(minLength: 0)
             }
             .padding(.top, 10)

@@ -90,7 +90,9 @@ final class VoiceCommandService: ObservableObject {
     private var speechRecognizer: SFSpeechRecognizer? {
         let id = UserDefaults.standard.string(forKey: "speechLocale") ?? "de-DE"
         if storedRecognizer == nil || storedRecognizerID != id {
+            // hi-IN etc. may be unsupported on a device: fall back to German instead of a dead mic.
             storedRecognizer = SFSpeechRecognizer(locale: Locale(identifier: id))
+                ?? SFSpeechRecognizer(locale: Locale(identifier: "de-DE"))
             storedRecognizerID = id
         }
         return storedRecognizer
@@ -131,6 +133,27 @@ final class VoiceCommandService: ObservableObject {
     /// timer, which could never tell "still talking" from "done" — see SpeechActivityDetector.
     private let speechDetector = SpeechActivityDetector()
 
+    /// True while VAD currently hears speech (so a wake word that arrives AFTER the user already
+    /// finished the sentence can commit at once instead of waiting for the 10 s command timeout).
+    private var vadSpeaking = false
+
+    /// Audio of the current turn (16 kHz mono) for the Brain-Whisper transcription.
+    private let recorder = UtteranceRecorder()
+
+    /// True while a Brain-Whisper request for this turn is in flight.
+    private var brainBusy = false
+
+    /// Set when the wake word started a turn; the view model consumes it in `startSession` so it
+    /// neither restarts the recognizer nor drops the rest of the sentence ("Hey Nova, wie ist das Wetter?").
+    private var wakeCarry = false
+    /// True when the wake word arrived together with (part of) the question; no chime then.
+    private(set) var wakeHadCommand = false
+
+    func consumeWakeCarry() -> Bool {
+        defer { wakeCarry = false }
+        return wakeCarry
+    }
+
     /// True once VAD has told us speech stopped and we're waiting out `Constants.Voice
     /// .vadCommitGrace` before committing the turn. Cleared if speech resumes.
     private var vadCommitPending = false
@@ -156,11 +179,13 @@ final class VoiceCommandService: ObservableObject {
         speechDetector.onSpeechStart = { [weak self] in
             guard let self else { return }
             // Speech resumed — whatever pause we were counting out was mid-sentence, not the end.
+            self.vadSpeaking = true
             self.vadCommitPending = false
             self.silenceTimer?.invalidate()
             self.silenceTimer = nil
         }
         speechDetector.onSpeechEnd = { [weak self] in
+            self?.vadSpeaking = false
             self?.handleSpeechEnded()
         }
         Task { await speechDetector.start() }
@@ -169,18 +194,24 @@ final class VoiceCommandService: ObservableObject {
     /// VAD says the mic went quiet. This is the signal the old timer was only ever approximating,
     /// so the wait after it can be short: Silero has already absorbed ~0.75s of hysteresis, and
     /// speech resuming cancels this via `onSpeechStart`.
-    private func handleSpeechEnded() {
+    private func handleSpeechEnded(grace: TimeInterval = Constants.Voice.vadCommitGrace) {
         // Only the command-capture states commit a turn; idle/processing ignore end-of-speech.
         guard state == .listening || state == .conversationMode else { return }
-        guard hasSpokenThisTurn, !currentTranscription.isEmpty else { return }
+        guard hasSpokenThisTurn, !currentTranscription.isEmpty else {
+            // VAD heard speech but Apple produced (almost) nothing: ask the Brain's Whisper.
+            if currentTranscription.count < 3, recorder.liveSeconds >= 1.0 {
+                transcribeWithBrain(apple: "", fromIdleSilence: true)
+            }
+            return
+        }
 
-        print("[VoiceCommand] VAD end-of-speech → committing in \(Constants.Voice.vadCommitGrace)s: '\(currentTranscription)'")
+        print("[VoiceCommand] VAD end-of-speech → committing in \(grace)s: '\(currentTranscription)'")
         // Turn latency starts counting from the moment the user actually stopped talking.
         MetricsCollector.shared.markSpeechEnd()
         vadCommitPending = true
         silenceTimer?.invalidate()
         silenceTimer = Timer.scheduledTimer(
-            withTimeInterval: Constants.Voice.vadCommitGrace, repeats: false
+            withTimeInterval: grace, repeats: false
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.vadCommitPending else { return }
@@ -272,10 +303,12 @@ final class VoiceCommandService: ObservableObject {
         // must not touch main-actor state. `feed` only converts + buffers, handing full chunks to
         // the detector's own consumer (see SpeechActivityDetector's threading note).
         let detector = speechDetector
+        let recorder = self.recorder
         if let reason = OVCatchException({
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { buffer, _ in
                 recognitionRequest.append(buffer)
                 detector.feed(buffer)
+                recorder.feed(buffer)
             }
         }) {
             print("[VoiceCommand] installTap failed: \(reason)")
@@ -314,16 +347,17 @@ final class VoiceCommandService: ObservableObject {
     }
 
     /// Prime the recognizer for the wake phrase and short-phrase detection. `contextualStrings`
-    /// biases recognition toward "Ok Vision", which is the single biggest factor in reliably
-    /// hearing the wake word over the low-quality glasses Bluetooth-HFP mic (8 kHz). `.search`
-    /// (short phrase) beats `.dictation` (long-form) for a quick wake word + command.
+    /// biases recognition toward "Hey Nova" (plus names from Nova's memory), which is the single
+    /// biggest factor in reliably hearing the wake word over the low-quality glasses
+    /// Bluetooth-HFP mic (8 kHz). `.search` (short phrase) beats `.dictation` for a quick wake
+    /// word + command. On-device only when the recognizer supports it for the chosen language.
     private func configureRecognitionRequest(_ request: SFSpeechAudioBufferRecognitionRequest) {
         request.shouldReportPartialResults = true
         if speechRecognizer?.supportsOnDeviceRecognition == true { request.requiresOnDeviceRecognition = true }
         request.taskHint = .search
-        var phrases = ["Ok Vision", "Okay Vision", "Hey Vision", "Vision"]
-        if !wakeWord.isEmpty { phrases.insert(wakeWord, at: 0) }
-        request.contextualStrings = phrases
+        request.contextualStrings = WakeWordLogic.contextualStrings(
+            wakeWord: wakeWord,
+            memoryWords: UserDefaults.standard.stringArray(forKey: "novaContextWords") ?? [])
     }
 
     /// SFSpeechRecognizer stops after ~1 minute or when it emits a final result / errors. While
@@ -380,6 +414,7 @@ final class VoiceCommandService: ObservableObject {
         // The tap is gone, so no more audio reaches VAD; drop buffered samples and any pending
         // commit so a restart begins clean.
         speechDetector.reset()
+        recorder.clear()
         vadCommitPending = false
 
         silenceTimer?.invalidate()
@@ -400,6 +435,7 @@ final class VoiceCommandService: ObservableObject {
     func enterConversationMode() {
         // Restart recognition to clear accumulated transcription
         restartRecognition()
+        recorder.markTurnStart(preroll: 0)
 
         state = .conversationMode
         hasSpokenThisTurn = false
@@ -464,11 +500,14 @@ final class VoiceCommandService: ObservableObject {
         // Reinstall may follow a route change (phone mic <-> glasses HFP), so the detector's
         // cached converter is built for the OLD format and would emit garbage — drop it.
         speechDetector.reset()
+        recorder.resetConverter()
         let detector = speechDetector
+        let recorder = self.recorder
         if let reason = OVCatchException({
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { buffer, _ in
                 recognitionRequest.append(buffer)
                 detector.feed(buffer)
+                recorder.feed(buffer)
             }
         }) {
             print("[VoiceCommand] installTap (reinstall) failed: \(reason)")
@@ -561,21 +600,30 @@ final class VoiceCommandService: ObservableObject {
         switch state {
         case .idle:
             currentTranscription = transcription
-            // Check for wake word
-            if detectWakeWord(in: transcription) {
-                handleWakeWordDetected()
+            // Check for wake word. Whatever follows it in the SAME transcript is the question:
+            // it is carried over, the recognizer is NOT restarted.
+            if let match = wakeMatch(in: transcription) {
+                handleWakeWordDetected(carried: match.rest)
+                if result.isFinal {
+                    if !match.rest.isEmpty {
+                        handleCommandComplete(match.rest)
+                    } else {
+                        restartRecognition()   // this task just ended; keep capturing the question
+                    }
+                }
             }
 
         case .listening, .conversationMode:
-            // Strip wake word from transcription (like xmeta does)
-            var command = transcription
-            for ww in [wakeWord.lowercased(), "ok vision", "okay vision", "hey vision", "hi vision"] {
-                if let range = command.lowercased().range(of: ww) {
-                    command = String(command[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    break
-                }
-            }
+            // Strip a leading wake word ("Hey Nova, ..."), keep the rest of the sentence.
+            let command = WakeWordLogic.strippingWakeWord(
+                transcription, extraPhrases: legacyWakePhrases)
             currentTranscription = command
+
+            // Local stop while Nova talks or thinks: no Brain round trip, no wake word needed.
+            if (shouldAllowInterrupt?() ?? false), WakeWordLogic.isStopCommand(transcription) {
+                fireStop()
+                return
+            }
 
             // Mark that user has started speaking
             if command.count > 3 {
@@ -596,18 +644,11 @@ final class VoiceCommandService: ObservableObject {
             // Check for wake word to interrupt TTS (e.g., "ok vision stop")
             let allowInterrupt = shouldAllowInterrupt?() ?? false
 
-            // "Ok Vision stop" / "stop" during TTS → FULL STOP. Handle this before the general
-            // barge-in: halt everything and go quiet. Critically, reset recognition to clear the
-            // buffer — the transcript still starts with "ok vision", so without a reset it would
-            // re-match this branch on every partial result and churn listening/processing forever.
+            // "Stopp" / "Nova stopp" during TTS or thinking → FULL STOP, handled locally. Reset
+            // recognition to clear the buffer, or the stale transcript would re-match on every
+            // partial result and churn listening/processing forever.
             if allowInterrupt && isStopPhrase(transcription) {
-                print("[VoiceCommand] Stop phrase during TTS — halting")
-                onStopCommand?()
-                currentTranscription = ""
-                hasSpokenThisTurn = false
-                silenceTimer?.invalidate(); silenceTimer = nil
-                state = isWakeWordEnabled ? .idle : .listening
-                restartRecognition()   // clear the stale "ok vision ... stop" buffer
+                fireStop()
                 return
             }
 
@@ -632,6 +673,8 @@ final class VoiceCommandService: ObservableObject {
                 print("[VoiceCommand] Wake word + command during TTS - interrupting: '\(command)'")
 
                 // Notify to stop TTS immediately
+                wakeHadCommand = true   // no chime over a question that is already being said
+                recorder.markTurnStart(preroll: 2.5)
                 onWakeWordDetected?()
 
                 // Switch to listening mode - like xmeta's isCapturingCommand = true
@@ -658,103 +701,58 @@ final class VoiceCommandService: ObservableObject {
         }
     }
 
-    /// True when the user asked to stop during TTS: the transcript contains BOTH the wake word and
-    /// a stop word. Requiring the wake word means the TTS reply's own words (which the mic hears
-    /// through the glasses) can't false-trigger a stop. Excludes "stop video/stream" — that's a
-    /// live-video command handled elsewhere.
+    /// Stop phrase ("Stopp", "Halt", "Ruhe", "Nova stopp", "Ok Vision stop"). While Nova speaks the mic
+    /// also hears the reply, so a stop word at the very end of the transcript counts too.
     private func isStopPhrase(_ text: String) -> Bool {
-        // Bare "Stopp" (whole phrase at most two words) stops even without the wake word.
-        let words = text.lowercased().split(whereSeparator: { !$0.isLetter }).map(String.init)
-        if words.count <= 2, words.contains(where: { ["stopp", "stop", "ruhe"].contains($0) }),
-           !words.contains("video") { return true }
-        guard detectWakeWord(in: text, bypassCooldown: true) else { return false }
-        let lower = text.lowercased()
-        if lower.contains("video") || lower.contains("stream") { return false }
-        let stopWords = ["stop", "be quiet", "shut up", "silence", "quiet", "enough", "cancel",
-                         "stopp", "sei still", "ruhe", "abbrechen", "das reicht"]
-        return stopWords.contains { lower.contains($0) }
+        WakeWordLogic.isStopCommand(text, tailMode: true)
+    }
+
+    /// Halt output and go quiet; clears the recognizer buffer.
+    private func fireStop() {
+        print("[VoiceCommand] Stop phrase — halting locally")
+        MetricsCollector.shared.count("stop_local")
+        onStopCommand?()
+        currentTranscription = ""
+        hasSpokenThisTurn = false
+        vadCommitPending = false
+        silenceTimer?.invalidate(); silenceTimer = nil
+        state = isWakeWordEnabled ? .idle : .listening
+        restartRecognition()
+    }
+
+    /// Phrases besides the Nova forms that wake the assistant: the configured phrase and the old name.
+    private var legacyWakePhrases: [String] {
+        [wakeWord, "ok vision", "okay vision", "hey vision"].filter { !$0.isEmpty }
+    }
+
+    private func wakeMatch(in text: String, bypassCooldown: Bool = false) -> WakeWordLogic.Match? {
+        guard bypassCooldown || !wakeWordCooldownActive else { return nil }
+        let match = WakeWordLogic.match(text, extraPhrases: legacyWakePhrases)
+        if match != nil { print("[VoiceCommand] Detected wake word in: '\(text)'") }
+        return match
     }
 
     /// True when a wake-word variation sits at (or very near) the START of the transcript — i.e. a
-    /// deliberate "Ok Vision …" barge-in. During TTS the mic also hears the reply itself, whose
-    /// transcription can incidentally contain a "…vision…" buried mid-sentence; requiring the wake
-    /// word up front rejects those phantoms while still catching a real interrupt.
+    /// deliberate "Hey Nova …" barge-in. During TTS the mic also hears the reply itself, so a
+    /// wake word buried mid-sentence is treated as echo.
     private func wakeWordAtStart(_ text: String) -> Bool {
-        let lower = text.lowercased()
-        let variations = [
-            wakeWord.lowercased(),
-            "ok vision", "okay vision", "o.k. vision", "o k vision",
-            "hey vision", "hi vision",
-            "a vision", "heavy vision", "have vision", "obey vision", "oak vision"
-        ]
-        for v in variations {
-            if let r = lower.range(of: v) {
-                // Characters of speech before the wake word. A little leeway ("uh, ok vision")
-                // is fine; a whole sentence in front of it means it's echo, not a barge-in.
-                if lower.distance(from: lower.startIndex, to: r.lowerBound) <= 12 { return true }
-            }
-        }
-        return false
+        (WakeWordLogic.match(text, extraPhrases: legacyWakePhrases)?.tokenStart ?? 99) <= 2
     }
 
     /// Detect wake word in transcription
     private func detectWakeWord(in text: String, bypassCooldown: Bool = false) -> Bool {
-        guard bypassCooldown || !wakeWordCooldownActive else { return false }
-
-        let lowercased = text.lowercased()
-        let wakeWordLower = wakeWord.lowercased()
-
-        // Check for exact match or common variations/misrecognitions
-        let variations = [
-            wakeWordLower,
-            // OK Vision variants (most reliable)
-            "ok vision",
-            "okay vision",
-            "o.k. vision",
-            "o k vision",
-            // Ok Vision variants
-            "hey vision",
-            "hi vision",
-            // Common misrecognitions
-            "a vision",
-            "heavy vision",
-            "have vision",
-            "obey vision",
-            "oak vision"
-        ]
-
-        let detected = variations.contains { lowercased.contains($0) }
-        if detected {
-            print("[VoiceCommand] Detected wake word in: '\(text)'")
-        }
-        return detected
+        wakeMatch(in: text, bypassCooldown: bypassCooldown) != nil
     }
 
     /// Extract command text after wake word
     private func extractCommandAfterWakeWord(_ text: String) -> String {
-        let lowercased = text.lowercased()
-        let wakeWordLower = wakeWord.lowercased()
-
-        let variations = [
-            wakeWordLower,
-            "ok vision", "okay vision", "o.k. vision", "o k vision",
-            "hey vision", "hi vision",
-            "a vision", "heavy vision", "have vision", "obey vision", "oak vision"
-        ]
-
-        for variation in variations {
-            if let range = lowercased.range(of: variation) {
-                let afterWakeWord = String(text[range.upperBound...])
-                    .trimmingCharacters(in: .whitespaces)
-                return afterWakeWord
-            }
-        }
-        return ""
+        WakeWordLogic.match(text, extraPhrases: legacyWakePhrases)?.rest ?? ""
     }
 
-    /// Handle wake word detection
-    private func handleWakeWordDetected() {
-        print("[VoiceCommand] Wake word detected!")
+    /// Handle wake word detection. `carried` is whatever was said after the wake word in the same
+    /// transcript; it becomes the start of the command so the question needs no second attempt.
+    private func handleWakeWordDetected(carried: String = "") {
+        print("[VoiceCommand] Wake word detected! carried: '\(carried)'")
         MetricsCollector.shared.count("wake_word_detected")
 
         // Activate cooldown
@@ -763,17 +761,32 @@ final class VoiceCommandService: ObservableObject {
             self?.wakeWordCooldownActive = false
         }
 
-        // Play activation sound
-        if playActivationSound {
+        wakeCarry = true
+        wakeHadCommand = !carried.isEmpty
+
+        // Play activation sound (not over a question that is already being spoken)
+        if playActivationSound && carried.isEmpty {
             playActivation()
         }
 
-        // Transition to listening
+        // Transition to listening; keep the audio since "Hey Nova" for Brain-Whisper.
         state = .listening
-        currentTranscription = ""
+        currentTranscription = carried
+        hasSpokenThisTurn = carried.count > 3
+        recorder.markTurnStart(preroll: 2.5)
 
         // Start command timeout
         startCommandTimeout()
+
+        if hasSpokenThisTurn {
+            conversationTimeoutTimer?.invalidate()
+            if speechDetector.isAvailable {
+                // The user may have finished the sentence before the partial result arrived.
+                if !vadSpeaking { handleSpeechEnded(grace: Constants.Voice.vadCommitGrace + 0.4) }
+            } else {
+                resetSilenceTimer()
+            }
+        }
 
         onWakeWordDetected?()
     }
@@ -781,17 +794,75 @@ final class VoiceCommandService: ObservableObject {
     /// Handle command complete
     private func handleCommandComplete(_ text: String) {
         // Remove wake word from beginning
-        var command = text
-        let wakeWordLower = wakeWord.lowercased()
+        let command = WakeWordLogic.strippingWakeWord(text, extraPhrases: legacyWakePhrases)
+        let engineIsBrain = UserDefaults.standard.string(forKey: "speechEngine") == "brain"
 
-        for prefix in [wakeWordLower, "hey vision", "ok vision", "okay vision"] {
-            if command.lowercased().hasPrefix(prefix) {
-                command = String(command.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-                break
-            }
+        // Brain-Whisper: chosen in settings, or automatic when Apple's result is (nearly) empty.
+        if (engineIsBrain || command.count < 3), recorder.liveSeconds >= 0.7, NovaAPI(settings: SettingsManager.shared.settings) != nil {
+            transcribeWithBrain(apple: command, fromIdleSilence: false)
+            return
         }
 
-        guard !command.isEmpty else { return }
+        finishCommand(command, restart: true)
+    }
+
+    /// Send the turn's audio to the Brain (`/nova/api/transcribe`). With `fromIdleSilence` Apple heard
+    /// nothing, so the state is left untouched unless Whisper returns text. Falls back to Apple's text.
+    private func transcribeWithBrain(apple: String, fromIdleSilence: Bool) {
+        guard !brainBusy, let api = NovaAPI(settings: SettingsManager.shared.settings) else {
+            if !fromIdleSilence { finishCommand(apple, restart: true) }
+            return
+        }
+        let before = state
+        let wav = recorder.wavData()
+        guard wav.count > 44 else {
+            if !fromIdleSilence { finishCommand(apple, restart: true) }
+            return
+        }
+        brainBusy = true
+        let language = WakeWordLogic.whisperLanguage(UserDefaults.standard.string(forKey: "speechLocale") ?? "de-DE")
+        let hint = WakeWordLogic.contextualStrings(
+            wakeWord: wakeWord, memoryWords: UserDefaults.standard.stringArray(forKey: "novaContextWords") ?? [])
+            .joined(separator: ", ")
+
+        if !fromIdleSilence {
+            // Committed: hold the turn and clear Apple's buffer so the stale words can't re-trigger.
+            state = .processing
+            silenceTimer?.invalidate()
+            commandTimeoutTimer?.invalidate()
+            vadCommitPending = false
+            currentTranscription = ""
+            restartRecognition()
+        }
+
+        Task { @MainActor [weak self] in
+            let heard = await api.transcribe(wav: wav, language: language, hint: hint)
+            guard let self else { return }
+            self.brainBusy = false
+            let text = WakeWordLogic.strippingWakeWord(heard ?? "", extraPhrases: self.legacyWakePhrases)
+            if fromIdleSilence {
+                guard self.state == before, text.count >= 2 else {
+                    self.recorder.markTurnStart(preroll: 0)
+                    return
+                }
+                print("[VoiceCommand] Brain-Whisper filled in for Apple: '\(text)'")
+                MetricsCollector.shared.count("brain_transcribe_fallback")
+                self.finishCommand(text, restart: true)
+            } else {
+                // A stop phrase (or anything else) may have left .processing meanwhile: drop it then.
+                guard self.state == .processing else { return }
+                MetricsCollector.shared.count("brain_transcribe")
+                self.finishCommand(text.isEmpty ? apple : text, restart: false)
+            }
+        }
+    }
+
+    /// Hand a finished command to the app.
+    private func finishCommand(_ command: String, restart: Bool) {
+        guard !command.isEmpty else {
+            if state == .processing { state = isWakeWordEnabled ? .idle : .listening }
+            return
+        }
 
         print("[VoiceCommand] Command captured: \(command)")
         MetricsCollector.shared.count("command_captured")
@@ -807,10 +878,9 @@ final class VoiceCommandService: ObservableObject {
 
         // Reset the recognizer's OWN buffer too. `currentTranscription = ""` only clears our copy;
         // the live SFSpeechRecognitionResult keeps accumulating the whole utterance. Without this,
-        // the captured command ("…sun and the moon") lingers in the buffer during TTS, and a single
-        // misheard "Okay Vision" (from the reply audio / ambient) tacks onto it and false-fires the
-        // wake-word interrupt — cutting the reply off and flipping the UI back to "Listening".
-        restartRecognition()
+        // the captured command lingers in the buffer during TTS, and a single misheard wake word
+        // from the reply audio / ambient would false-fire the wake-word interrupt.
+        if restart { restartRecognition() }
 
         onCommandCaptured?(command)
     }
@@ -916,5 +986,257 @@ enum VoiceCommandError: LocalizedError {
         case .audioEngineUnavailable: return "Audio engine unavailable"
         case .requestCreationFailed: return "Failed to create speech recognition request"
         }
+    }
+}
+
+
+// MARK: - Wake word logic (pure, unit-tested in WakeWordLogicTests)
+
+enum WakeWordLogic {
+
+    struct Match: Equatable {
+        /// Index of the first token of the wake phrase in the transcript.
+        let tokenStart: Int
+        /// Everything said after the wake phrase, leading punctuation removed ("" if nothing).
+        let rest: String
+    }
+
+    private struct Token {
+        let text: String            // lowercased, diacritics folded
+        let range: Range<String.Index>
+    }
+
+    /// Words that may precede the name ("Hey Nova", "Hallo Nova", "Ok Nova").
+    static let prefixes: Set<String> = ["hey", "hallo", "hi", "hej", "ey", "ok", "okay", "okey", "hello", "yo", "hallochen"]
+
+    /// The name and the ways Apple's recognizer tends to mishear it. A whitelist, not fuzzy
+    /// matching: close words like "Nora" or "Nova" in other languages must not wake Nova.
+    static let nameForms: Set<String> = ["nova", "noba", "nowa", "nofa", "novo", "nove", "nuva", "noffa", "novva", "nowah", "novah", "nover"]
+
+    /// Two-token mishearings ("no va", "no wa").
+    private static let splitNameForms: Set<String> = ["no va", "no wa", "no ba", "know va", "no fa"]
+
+    private static let stopWords: Set<String> = ["stopp", "stop", "halt", "ruhe", "genug", "abbrechen",
+                                                  "still", "silence", "quiet", "enough", "cancel"]
+    private static let strongStopWords: Set<String> = ["stopp", "stop"]
+    private static let stopPhrases = ["sei still", "sei ruhig", "be quiet", "shut up", "das reicht", "hor auf",
+                                      "stop talking", "stop it", "halt den mund", "nicht mehr reden"]
+
+    // MARK: Tokens
+
+    static func fold(_ s: String) -> String {
+        s.folding(options: .diacriticInsensitive, locale: nil).lowercased()
+    }
+
+    private static func tokenize(_ s: String) -> [Token] {
+        var tokens: [Token] = []
+        var start: String.Index?
+        var i = s.startIndex
+        while i < s.endIndex {
+            if s[i].isLetter || s[i].isNumber {
+                if start == nil { start = i }
+            } else if let st = start {
+                tokens.append(Token(text: fold(String(s[st..<i])), range: st..<i))
+                start = nil
+            }
+            i = s.index(after: i)
+        }
+        if let st = start { tokens.append(Token(text: fold(String(s[st..<s.endIndex])), range: st..<s.endIndex)) }
+        return tokens
+    }
+
+    /// "heynova" as one token.
+    private static func isAttachedForm(_ t: String) -> Bool {
+        prefixes.contains { p in t.hasPrefix(p) && nameForms.contains(String(t.dropFirst(p.count))) }
+    }
+
+    // MARK: Wake word
+
+    /// Finds the wake phrase ("Hey Nova", "Hallo Nova", a bare "Nova" in the first words, Nova
+    /// mishearings, plus `extraPhrases`) and returns the rest of the sentence after it.
+    static func match(_ text: String, extraPhrases: [String] = []) -> Match? {
+        let tokens = tokenize(text)
+        guard !tokens.isEmpty else { return nil }
+        let extras = extraPhrases.map { tokenize($0).map(\.text) }.filter { !$0.isEmpty }
+        var best: (start: Int, end: Int)?
+        func consider(_ s: Int, _ e: Int) {
+            if best == nil || s < best!.start { best = (s, e) }
+        }
+        for i in tokens.indices {
+            let t = tokens[i].text
+            let prefixBefore = i > 0 && prefixes.contains(tokens[i - 1].text)
+            if nameForms.contains(t), prefixBefore || i < 3 {
+                consider(prefixBefore ? i - 1 : i, i + 1)
+            } else if isAttachedForm(t) {
+                consider(i, i + 1)
+            } else if i + 1 < tokens.count, splitNameForms.contains(t + " " + tokens[i + 1].text), prefixBefore || i < 3 {
+                consider(prefixBefore ? i - 1 : i, i + 2)
+            }
+            for p in extras where i + p.count <= tokens.count {
+                if (0..<p.count).allSatisfy({ tokens[i + $0].text == p[$0] }) { consider(i, i + p.count) }
+            }
+        }
+        guard let hit = best else { return nil }
+        let tail = String(text[tokens[hit.end - 1].range.upperBound...])
+        let rest = String(tail.drop(while: { $0.isWhitespace || ",.:;!-–—…".contains($0) }))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return Match(tokenStart: hit.start, rest: rest)
+    }
+
+    /// The command without a wake phrase at the start of the transcript. A name in the middle of a
+    /// sentence ("wie ist Nova gestern") is left alone.
+    static func strippingWakeWord(_ text: String, extraPhrases: [String] = []) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let m = match(trimmed, extraPhrases: extraPhrases), m.tokenStart <= 1 { return m.rest }
+        return trimmed
+    }
+
+    // MARK: Stop
+
+    /// "Stopp", "Halt", "Ruhe", "Stop" (alone, at most two words), "Nova stopp", "Sei still".
+    /// `tailMode`: while Nova speaks the mic also hears the reply, so a final "Stopp" after a
+    /// long transcript counts too. "Stop video/stream" is a live-video command, not this.
+    static func isStopCommand(_ text: String, tailMode: Bool = false) -> Bool {
+        let words = tokenize(text).map(\.text)
+        guard !words.isEmpty, !words.contains("video"), !words.contains("stream") else { return false }
+        if words.count <= 2, words.contains(where: stopWords.contains) { return true }
+        if words.count <= 4, stopPhraseHit(words.joined(separator: " ")) { return true }
+        if let m = match(text) {
+            let rest = tokenize(m.rest).map(\.text)
+            if rest.count <= 2, rest.contains(where: stopWords.contains) { return true }
+            if rest.count <= 4, stopPhraseHit(rest.joined(separator: " ")) { return true }
+        }
+        if tailMode, let last = words.last, strongStopWords.contains(last) { return true }
+        return false
+    }
+
+    private static func stopPhraseHit(_ joined: String) -> Bool {
+        stopPhrases.contains { joined.contains($0) }
+    }
+
+    // MARK: Recognizer hints
+
+    /// Phrases that bias Apple's recognizer: the name, the wake phrase, names from Nova's memory.
+    static func contextualStrings(wakeWord: String, memoryWords: [String]) -> [String] {
+        var phrases = ["Nova", "Hey Nova", "Hallo Nova", "Ok Nova", "Stopp Nova"]
+        if !wakeWord.isEmpty { phrases.insert(wakeWord, at: 0) }
+        phrases += memoryWords.prefix(60)
+        var seen = Set<String>()
+        return phrases.filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    /// Capitalised words (names, places) from memory facts, for `contextualStrings`.
+    static func contextWords(fromFacts facts: [String]) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for fact in facts {
+            let words = fact.split(whereSeparator: { !$0.isLetter && $0 != "-" }).map(String.init)
+            for (i, w) in words.enumerated() where i > 0 && w.count >= 3 && w.first?.isUppercase == true {
+                if seen.insert(w.lowercased()).inserted { out.append(w) }
+            }
+        }
+        return out
+    }
+
+    /// "de-DE" → "de", "hi-IN" → "hi"; "" lets Whisper detect the language.
+    static func whisperLanguage(_ locale: String) -> String {
+        let code = locale.split(separator: "-").first.map { String($0).lowercased() } ?? ""
+        return ["de", "en", "hi"].contains(code) ? code : ""
+    }
+}
+
+// MARK: - Utterance recorder (for Brain-Whisper)
+
+/// Keeps the last 30 s of mic audio as 16 kHz mono Int16, so a turn can be sent to the Brain's
+/// Whisper. `feed` runs on the Core Audio render thread: everything is behind one lock.
+final class UtteranceRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [Int16] = []
+    private var turnStart = 0      // first sample of the turn (incl. pre-roll)
+    private var liveStart = 0      // first sample after the turn began (no pre-roll)
+    private var converter: AVAudioConverter?
+    private var converterInput: AVAudioFormat?
+    private let maxSamples = 16_000 * 30
+    private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)
+
+    /// Seconds recorded since the turn began, without the pre-roll.
+    var liveSeconds: Double {
+        lock.lock(); defer { lock.unlock() }
+        return Double(max(0, samples.count - liveStart)) / 16_000
+    }
+
+    func markTurnStart(preroll: Double) {
+        lock.lock(); defer { lock.unlock() }
+        liveStart = samples.count
+        turnStart = max(0, samples.count - Int(preroll * 16_000))
+    }
+
+    func resetConverter() {
+        lock.lock(); converter = nil; converterInput = nil; lock.unlock()
+    }
+
+    func clear() {
+        lock.lock(); samples.removeAll(); turnStart = 0; liveStart = 0; lock.unlock()
+    }
+
+    func feed(_ buffer: AVAudioPCMBuffer) {
+        guard let target, buffer.frameLength > 0 else { return }
+        lock.lock()
+        if converterInput != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: target)
+            converterInput = buffer.format
+        }
+        let conv = converter
+        lock.unlock()
+        guard let conv else { return }
+
+        let ratio = target.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
+        guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+        var consumed = false
+        var error: NSError?
+        conv.convert(to: out, error: &error) { _, status in
+            if consumed { status.pointee = .noDataNow; return nil }
+            consumed = true
+            status.pointee = .haveData
+            return buffer
+        }
+        guard error == nil, out.frameLength > 0, let channel = out.floatChannelData?[0] else { return }
+        let ints = (0..<Int(out.frameLength)).map { i -> Int16 in
+            Int16(max(-1, min(1, channel[i])) * Float(Int16.max))
+        }
+
+        lock.lock()
+        samples.append(contentsOf: ints)
+        if samples.count > maxSamples {
+            let drop = samples.count - maxSamples
+            samples.removeFirst(drop)
+            turnStart = max(0, turnStart - drop)
+            liveStart = max(0, liveStart - drop)
+        }
+        lock.unlock()
+    }
+
+    /// The turn as a WAV file (16 kHz, mono, 16 bit); header only when nothing was recorded.
+    func wavData() -> Data {
+        lock.lock()
+        let slice = Array(samples[min(turnStart, samples.count)...])
+        lock.unlock()
+        return Self.wav(from: slice)
+    }
+
+    static func wav(from pcm: [Int16], sampleRate: Int = 16_000) -> Data {
+        func le32(_ v: Int) -> [UInt8] { (0..<4).map { UInt8((v >> ($0 * 8)) & 0xFF) } }
+        func le16(_ v: Int) -> [UInt8] { (0..<2).map { UInt8((v >> ($0 * 8)) & 0xFF) } }
+        let dataSize = pcm.count * 2
+        var d = Data()
+        d.append(contentsOf: Array("RIFF".utf8)); d.append(contentsOf: le32(36 + dataSize))
+        d.append(contentsOf: Array("WAVEfmt ".utf8)); d.append(contentsOf: le32(16))
+        d.append(contentsOf: le16(1)); d.append(contentsOf: le16(1))
+        d.append(contentsOf: le32(sampleRate)); d.append(contentsOf: le32(sampleRate * 2))
+        d.append(contentsOf: le16(2)); d.append(contentsOf: le16(16))
+        d.append(contentsOf: Array("data".utf8)); d.append(contentsOf: le32(dataSize))
+        pcm.withUnsafeBytes { d.append(contentsOf: $0) }   // iOS is little-endian, like WAV
+        return d
     }
 }

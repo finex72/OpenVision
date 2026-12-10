@@ -25,6 +25,8 @@ enum CloudChat {
         system: String? = nil,
         offerTools: Bool = true,
         maxTokens: Int? = 400,
+        stream: ((Data) async throws -> (URLSession.AsyncBytes, URLResponse))? = nil,
+        onPartial: ((String) -> Void)? = nil,
         send: (Data) async throws -> (Data, URLResponse)
     ) async throws -> String {
         // Build the user content: plain string for text-only, or the multimodal array with an
@@ -59,6 +61,9 @@ enum CloudChat {
         let tools = toolSpecs()
 
         let maxIterations = 4
+        // Text already streamed in earlier rounds (spoken before a tool ran), so `onPartial` always
+        // gets one growing string and the reply returned at the end is that same text.
+        var carry = ""
         for _ in 0..<maxIterations {
             var body: [String: Any] = [
                 "model": model,
@@ -66,6 +71,25 @@ enum CloudChat {
             ]
             if offerTools { body["tools"] = tools }
             if let maxTokens { body["max_tokens"] = maxTokens }
+
+            if let stream {
+                let acc = try await streamRound(body: body, label: label, open: stream) { text in
+                    onPartial?(carry + text)
+                }
+                if !acc.toolCalls.isEmpty {
+                    if !acc.content.isEmpty { carry += acc.content + " " }
+                    messages.append(acc.assistantMessage)
+                    for call in acc.toolCalls {
+                        let result = await runTool(call.name, arguments: call.arguments)
+                        messages.append(["role": "tool", "tool_call_id": call.id, "content": result])
+                    }
+                    continue
+                }
+                let reply = (carry + acc.content).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !reply.isEmpty else { throw CloudChatError.emptyReply(label) }
+                return reply
+            }
+
             let (data, response) = try await send(try JSONSerialization.data(withJSONObject: body))
             guard let http = response as? HTTPURLResponse else { throw CloudChatError.noResponse(label) }
             guard (200...299).contains(http.statusCode) else {
@@ -95,6 +119,61 @@ enum CloudChat {
             return reply
         }
         throw CloudChatError.api(label, "search loop didn't converge")
+    }
+
+    // MARK: - Streaming (SSE)
+
+    /// One streamed Chat Completions round: `data:` lines in the OpenAI format, `[DONE]` at the end,
+    /// tool calls in the last chunk. `onText` gets this round's text so far, after every chunk.
+    /// A server that ignores `stream: true` and answers with plain JSON is handled too.
+    /// Cancelling the surrounding Task ends the request (Stopp) and throws CancellationError.
+    private static func streamRound(
+        body: [String: Any],
+        label: String,
+        open: (Data) async throws -> (URLSession.AsyncBytes, URLResponse),
+        onText: (String) -> Void
+    ) async throws -> ChatStreamAccumulator {
+        var body = body
+        body["stream"] = true
+        let (bytes, response) = try await open(try JSONSerialization.data(withJSONObject: body))
+        guard let http = response as? HTTPURLResponse else { throw CloudChatError.noResponse(label) }
+        guard (200...299).contains(http.statusCode) else {
+            var data = Data()
+            for try await b in bytes { data.append(b) }
+            let detail = errorMessage(from: data) ?? "HTTP \(http.statusCode)"
+            NSLog("[%@] request failed: %@", label, detail)
+            throw CloudChatError.api(label, detail)
+        }
+
+        var acc = ChatStreamAccumulator()
+        let type = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        if !type.contains("text/event-stream") {
+            var data = Data()
+            for try await b in bytes { data.append(b) }
+            guard let message = firstMessage(from: data) else { throw CloudChatError.emptyReply(label) }
+            acc.apply(message)
+            if !acc.content.isEmpty { onText(acc.content) }
+            return acc
+        }
+
+        do {
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                if acc.ingest(line: line) { onText(acc.content) }
+                if acc.finished { break }
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            // A dropped connection after part of the answer was already spoken: keep what we have
+            // instead of failing (and instead of re-asking, which would be spoken twice).
+            if acc.content.isEmpty || !acc.toolCalls.isEmpty { throw error }
+            NSLog("[%@] stream ended early (%@) — using partial reply", label, "\(error)")
+        }
+        if let err = acc.errorText, acc.content.isEmpty, acc.toolCalls.isEmpty { throw CloudChatError.api(label, err) }
+        return acc
     }
 
     // MARK: - Prompt
@@ -161,6 +240,19 @@ enum CloudChat {
         }
     }
 
+    /// Like `dataWithRetry`, for streamed requests: retries once, only if the connection failed
+    /// before any byte arrived (so nothing can have been spoken yet).
+    nonisolated static func bytesWithRetry(for request: URLRequest) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        do {
+            return try await URLSession.shared.bytes(for: request)
+        } catch let error as URLError where
+            [.networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost].contains(error.code) {
+            NSLog("[CloudChat] transient network error (%d) — retrying stream once", error.errorCode)
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            return try await URLSession.shared.bytes(for: request)
+        }
+    }
+
     /// The full assistant message dict (content and/or tool_calls) from a Chat Completions response.
     nonisolated static func firstMessage(from data: Data) -> [String: Any]? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -191,6 +283,78 @@ enum CloudChatError: LocalizedError {
         case .noResponse(let label): return "No response from \(label)."
         case .emptyReply(let label): return "\(label) returned an empty reply."
         case .api(let label, let detail): return "\(label) error: \(detail)"
+        }
+    }
+}
+
+/// Builds one assistant turn from the SSE lines of a streamed Chat Completions response
+/// (`data: {"choices":[{"delta":{"content":"…","tool_calls":[…]}}]}` … `data: [DONE]`).
+/// Pure logic, unit-tested in StreamingTests.
+struct ChatStreamAccumulator {
+    struct Call { var id = ""; var name = ""; var arguments = "" }
+
+    private(set) var content = ""
+    private(set) var finished = false
+    private(set) var errorText: String?
+    private var calls: [Int: Call] = [:]
+
+    /// Tool calls in order; incomplete ones (no name) are dropped.
+    var toolCalls: [Call] {
+        calls.keys.sorted().compactMap { key -> Call? in
+            guard var call = calls[key], !call.name.isEmpty else { return nil }
+            if call.id.isEmpty { call.id = "call_\(key)" }
+            return call
+        }
+    }
+
+    /// The assistant message to append to the history before the tool results.
+    var assistantMessage: [String: Any] {
+        [
+            "role": "assistant",
+            "content": content.isEmpty ? NSNull() : content,
+            "tool_calls": toolCalls.map { call -> [String: Any] in
+                ["id": call.id, "type": "function", "function": ["name": call.name, "arguments": call.arguments]]
+            }
+        ]
+    }
+
+    /// Feeds one raw line. Returns true when it added text.
+    @discardableResult
+    mutating func ingest(line raw: String) -> Bool {
+        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.hasPrefix("data:") else { return false }
+        let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        if payload == "[DONE]" { finished = true; return false }
+        guard let data = payload.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        if let err = obj["error"] as? [String: Any] {
+            errorText = err["message"] as? String ?? "stream error"
+            return false
+        }
+        if let err = obj["error"] as? String { errorText = err; return false }
+        guard let choice = (obj["choices"] as? [[String: Any]])?.first else { return false }
+        let before = content.count
+        apply((choice["delta"] as? [String: Any]) ?? (choice["message"] as? [String: Any]) ?? [:])
+        return content.count > before
+    }
+
+    /// Adds a delta (or a whole message) to the turn.
+    mutating func apply(_ part: [String: Any]) {
+        if var text = part["content"] as? String, !text.isEmpty {
+            if content.isEmpty { text = String(text.drop(while: { $0.isWhitespace })) }   // spoken offsets start at 0
+            content += text
+        }
+        if let list = part["tool_calls"] as? [[String: Any]] {
+            for (position, item) in list.enumerated() {
+                let index = (item["index"] as? Int) ?? position
+                var call = calls[index] ?? Call()
+                if let id = item["id"] as? String, !id.isEmpty { call.id = id }
+                if let fn = item["function"] as? [String: Any] {
+                    if let name = fn["name"] as? String, !name.isEmpty { call.name = name }
+                    if let args = fn["arguments"] as? String { call.arguments += args }
+                }
+                calls[index] = call
+            }
         }
     }
 }

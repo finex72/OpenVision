@@ -20,7 +20,16 @@ final class OpenAIService: ObservableObject {
     /// Called when processing starts/stops (drives the thinking/listening state).
     var onProcessingChanged: ((Bool) -> Void)?
 
+    /// Called with the reply so far while it streams in (sentence by sentence from the Brain);
+    /// the final text still arrives through `onAgentMessage`.
+    var onPartialResponse: ((String) -> Void)?
+
     @Published private(set) var isConnected = false
+
+    /// Identifies the running request. A newer request, or `interrupt()`, makes older ones stale:
+    /// they stop, and no longer report partials, a reply or "not busy" (no double announcement).
+    private var runID = 0
+    private var currentRun: Task<String, Error>?
 
     private var settings: AppSettings { SettingsManager.shared.settings }
 
@@ -38,8 +47,13 @@ final class OpenAIService: ObservableObject {
         // Record the utterance for the tool registry's relative-time guard.
         NativeToolContext.shared.set(text)
 
+        currentRun?.cancel()
+        runID &+= 1
+        let myRun = runID
         onProcessingChanged?(true)
-        defer { onProcessingChanged?(false) }
+        defer {
+            if myRun == runID { currentRun = nil; onProcessingChanged?(false) }
+        }
 
         let reply: String
         if settings.openAIAuthMode == .chatGPTSubscription {
@@ -50,9 +64,7 @@ final class OpenAIService: ObservableObject {
             }
             let apiKey = settings.openAIAPIKey
             let place = LocationHelper.shared.headerValue()
-            reply = try await CloudChat.chatCompletionsReply(
-                text: text, imageData: imageData, model: settings.openAIModel, label: "OpenAI"
-            ) { body in
+            func makeRequest(_ body: Data) -> URLRequest {
                 var request = URLRequest(url: url)
                 request.httpMethod = "POST"
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -60,11 +72,45 @@ final class OpenAIService: ObservableObject {
                 if let place { request.setValue(place, forHTTPHeaderField: "X-Nova-Location") }
                 request.httpBody = body
                 request.timeoutInterval = 60
-                return try await CloudChat.dataWithRetry(for: request)
+                return request
+            }
+            let model = settings.openAIModel
+            let run = Task { () throws -> String in
+                try await CloudChat.chatCompletionsReply(
+                    text: text, imageData: imageData, model: model, label: "OpenAI",
+                    stream: { body in
+                        var request = makeRequest(body)
+                        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                        return try await CloudChat.bytesWithRetry(for: request)
+                    },
+                    onPartial: { [weak self] partial in
+                        guard let self, myRun == self.runID, !Task.isCancelled else { return }
+                        self.onPartialResponse?(partial)
+                    }
+                ) { body in
+                    try await CloudChat.dataWithRetry(for: makeRequest(body))
+                }
+            }
+            currentRun = run
+            do {
+                reply = try await run.value
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
             }
         }
+        // Stopped or superseded while the answer was on its way: nothing may be said or recorded.
+        guard myRun == runID, !Task.isCancelled else { throw CancellationError() }
         ConversationContext.shared.record(user: text, assistant: reply)
         onAgentMessage?(reply)
+    }
+
+    /// "Stopp": ends the running request (and its stream) at once. No reply is delivered afterwards.
+    func interrupt() {
+        guard currentRun != nil else { return }
+        runID &+= 1
+        currentRun?.cancel()
+        currentRun = nil
+        onProcessingChanged?(false)
     }
 
     // MARK: - ChatGPT subscription (Responses API)

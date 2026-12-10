@@ -39,4 +39,13 @@ struct NovaAPI {
         let any = try await callAny(method, path, body: body, timeout: timeout)
         return any as? [String: Any] ?? [:]
     }
+
+    /// Brain-Whisper: POST /nova/api/transcribe with a WAV (16 kHz mono). nil on any failure
+    /// (no Groq key in the Brain = 503, offline, empty) so the caller keeps Apple's text.
+    func transcribe(wav: Data, language: String, hint: String) async -> String? {
+        let body: [String: Any] = ["audio_b64": wav.base64EncodedString(), "language": language, "hint": hint]
+        guard let r = try? await call("POST", "/transcribe", body: body, timeout: 20) else { return nil }
+        let text = (r["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? nil : text
+    }
 }

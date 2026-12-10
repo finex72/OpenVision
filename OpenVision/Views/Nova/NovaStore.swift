@@ -180,6 +180,9 @@ final class NovaStore: ObservableObject {
         }
         groups = result.sorted { $0.facts.count > $1.facts.count }
         facts = all.sorted { $0.ts > $1.ts }
+        // Names and places from memory help Apple's recognizer (contextualStrings).
+        let named = all.filter { ["People", "Places"].contains($0.category) }.map(\.text)
+        UserDefaults.standard.set(WakeWordLogic.contextWords(fromFacts: named), forKey: "novaContextWords")
     }
 
     func loadAI() async {
@@ -263,6 +266,13 @@ final class NovaStore: ObservableObject {
         visionMemory = on
         do { _ = try await api?.call("PUT", "/settings", body: ["vision_memory": ["on": on]]) }
         catch { visionMemory = old }
+    }
+
+    /// Guest mode can also end by voice ("Gastmodus aus"): re-read it after each turn.
+    func refreshGuest() async {
+        guard let api, let g = try? await api.call("GET", "/guest") else { return }
+        guestSupported = true
+        guestOn = g["on"] as? Bool ?? false
     }
 
     func setGuest(_ on: Bool) async {

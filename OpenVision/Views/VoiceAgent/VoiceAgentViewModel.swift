@@ -275,6 +275,9 @@ final class VoiceAgentViewModel: ObservableObject {
     }
 
     func startSession() {
+        // Started by the wake word: the question after "Hey Nova" is already being captured, so the
+        // recognizer must neither be restarted nor reset (that dropped the rest of the sentence).
+        let fromWake = voiceCommandService.consumeWakeCarry()
         // Meeting notes own the mic and the audio route until they stop.
         guard !meetingNotes.isActive else {
             errorMessage = "Meeting notes are running. Stop them first."
@@ -298,8 +301,9 @@ final class VoiceAgentViewModel: ObservableObject {
             AppleFoundationService.shared.resetContext()
         }
 
-        // Configure audio routing for glasses if registered
-        configureAudioForGlasses()
+        // Configure audio routing for glasses if registered (stops/restarts the recognizer, so not
+        // when the wake word is already carrying a question).
+        if !(fromWake && voiceCommandService.isListening) { configureAudioForGlasses() }
 
         // Connect to AI backend
         Task {
@@ -343,17 +347,21 @@ final class VoiceAgentViewModel: ObservableObject {
                     )
                 }
 
-                agentState = .listening
-                userTranscript = ""
-                aiTranscript = ""
+                // The command may already be on its way (wake word + question in one sentence).
+                if agentState == .connecting { agentState = .listening }
+                if !fromWake {
+                    userTranscript = ""
+                    aiTranscript = ""
+                }
 
                 // Start voice command listening for speech capture
                 if voiceCommandService.authorizationStatus == .authorized {
                     if !voiceCommandService.isListening {
                         try? voiceCommandService.startListening()
                     }
-                    // Put in listening mode (not waiting for wake word)
-                    voiceCommandService.enterConversationMode()
+                    // Put in listening mode (not waiting for wake word). After the wake word the
+                    // service is already capturing; restarting would throw the question away.
+                    if !fromWake { voiceCommandService.enterConversationMode() }
                 } else {
                     errorMessage = "Speech recognition not authorized"
                 }
@@ -494,7 +502,8 @@ final class VoiceAgentViewModel: ObservableObject {
             switch settingsManager.settings.aiBackend {
             case .openClaw: await OpenClawService.shared.interrupt()
             case .geminiLive: await GeminiLiveService.shared.interrupt()
-            case .openAI, .grok: break   // single request/response — nothing to interrupt
+            case .openAI: OpenAIService.shared.interrupt()   // ends the streaming request
+            case .grok: break   // single request/response — nothing to interrupt
             case .hermes: await HermesGatewayClient.shared.interrupt()   // no-op in API-key mode
             case .appleFoundation: AppleFoundationService.shared.interrupt()
             case .localGemma: GemmaLocalService.shared.interrupt()
@@ -575,7 +584,8 @@ final class VoiceAgentViewModel: ObservableObject {
             guard let self else { return }
             print("[VoiceAgent] Wake word detected!")
             HapticFeedback.medium()
-            self.soundService.playWakeWordSound()
+            // No chime when the question came with the wake word ("Hey Nova, wie ist das Wetter?").
+            if !self.voiceCommandService.wakeHadCommand { self.soundService.playWakeWordSound() }
 
             // If TTS is speaking, stop it immediately (interrupt)
             if self.ttsService.isSpeaking || NeuralSpeech.isAnySpeaking {
@@ -594,6 +604,7 @@ final class VoiceAgentViewModel: ObservableObject {
                 // Cancel any in-flight on-device generation too — otherwise its next streamed
                 // token would immediately restart speech we just stopped.
                 GemmaLocalService.shared.interrupt()
+                OpenAIService.shared.interrupt()   // a stream still running must not talk again
                 self.agentState = .listening
             }
 
@@ -602,6 +613,8 @@ final class VoiceAgentViewModel: ObservableObject {
                 if !self.isSessionActive && self.settingsManager.settings.isCurrentBackendConfigured {
                     print("[VoiceAgent] Starting session from wake word...")
                     self.startSession()
+                } else {
+                    _ = self.voiceCommandService.consumeWakeCarry()
                 }
             }
         }
@@ -681,8 +694,14 @@ final class VoiceAgentViewModel: ObservableObject {
             ConversationManager.shared.addUserMessage(command)
             self.historyAwaitingReply = true
 
-            // Send command to AI backend
+            // Send command to AI backend (after the session finished connecting: with the wake word
+            // the question can arrive before that).
             Task {
+                var waited = 0
+                while self.agentState == .connecting && waited < 50 {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    waited += 1
+                }
                 await self.sendCommand(command)
             }
         }
@@ -713,7 +732,9 @@ final class VoiceAgentViewModel: ObservableObject {
                     await OpenClawService.shared.interrupt()
                 case .geminiLive:
                     await GeminiLiveService.shared.interrupt()
-                case .openAI, .grok:
+                case .openAI:
+                    OpenAIService.shared.interrupt()
+                case .grok:
                     break   // single request/response — nothing to interrupt
                 case .hermes:
                     await HermesGatewayClient.shared.interrupt()   // no-op in API-key mode
@@ -811,6 +832,17 @@ final class VoiceAgentViewModel: ObservableObject {
                     }
                 }
             }
+        }
+
+        // Streaming Brain/OpenAI: speak each finished sentence as soon as it arrives. The final text
+        // (onAgentMessage) only flushes what is left, so nothing is said twice.
+        OpenAIService.shared.onPartialResponse = { [weak self] (partial: String) in
+            guard let self else { return }
+            guard self.backendTurnGeneration == self.conversationGeneration else { return }
+            guard self.isSessionActive || self.isLiveVideoMode else { return }
+            self.aiTranscript = partial
+            MetricsCollector.shared.markFirstToken()
+            if self.canStreamSpeech { self.feedStreamingSpeech(partial, isFinal: false) }
         }
 
         // Local Gemma extra: token streaming (pipelines Apple TTS behind generation).
@@ -928,6 +960,7 @@ final class VoiceAgentViewModel: ObservableObject {
         let isStopCommand = (!commandWords.isDisjoint(with: stopSingleWords)
                              || stopPhrases.contains { lowerCommand.contains($0) })
                              && !lowerCommand.contains("video") && !lowerCommand.contains("stream")
+                             || WakeWordLogic.isStopCommand(command)   // "Halt", "Ruhe", "Nova stopp" — local
 
         if isStopCommand {
             // In live video mode, "stop" means SHUT UP, not "tear down my camera session" —
@@ -941,6 +974,7 @@ final class VoiceAgentViewModel: ObservableObject {
                 ttsStreaming = false
                 commandTurnActive = false
                 GemmaLocalService.shared.interrupt()
+                OpenAIService.shared.interrupt()
                 agentState = .liveVideo
                 return
             }
@@ -1070,6 +1104,8 @@ final class VoiceAgentViewModel: ObservableObject {
                 agentState = isSessionActive ? .listening : .idle
             }
         } catch {
+            // Stopped or replaced by a newer question: not an error, and the newer turn owns the state.
+            if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
             errorMessage = "Failed to send command: \(error.localizedDescription)"
             agentState = isSessionActive ? .listening : .idle
         }

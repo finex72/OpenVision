@@ -218,7 +218,7 @@ final class SettingsManager: ObservableObject {
         // Strict decode first — succeeds when every field is present.
         if let settings = try? JSONDecoder().decode(AppSettings.self, from: data) {
             print("[SettingsManager] Loaded settings from file")
-            return settings
+            return migrated(settings)
         }
 
         // Lenient fallback. Synthesized Codable throws on ANY missing key, so a settings.json
@@ -234,12 +234,19 @@ final class SettingsManager: ObservableObject {
             if let mergedData = try? JSONSerialization.data(withJSONObject: merged),
                let settings = try? JSONDecoder().decode(AppSettings.self, from: mergedData) {
                 print("[SettingsManager] Loaded settings via lenient merge (older file, missing fields filled)")
-                return settings
+                return migrated(settings)
             }
         }
 
         print("[SettingsManager] Could not decode settings even leniently — using defaults")
         return defaults
+    }
+
+    /// The product is called Nova now: the old default wake phrase becomes "Hey Nova" (custom phrases stay).
+    private static func migrated(_ settings: AppSettings) -> AppSettings {
+        var s = settings
+        if s.wakeWord == "Ok Vision" { s.wakeWord = Constants.Voice.defaultWakeWord }
+        return s
     }
 
     private static func createDefaultSettings() -> AppSettings {

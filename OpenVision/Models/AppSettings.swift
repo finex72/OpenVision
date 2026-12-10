@@ -265,8 +265,8 @@ struct AppSettings: Codable, Equatable {
 
     // MARK: - Voice Settings
 
-    /// Wake word phrase (default: "Ok Vision")
-    var wakeWord: String = "Ok Vision"
+    /// Wake word phrase (default: "Hey Nova"; "Nova", "Hallo Nova" and mishearings always work too)
+    var wakeWord: String = "Hey Nova"
 
     /// Whether wake word detection is enabled (OpenClaw mode only)
     var wakeWordEnabled: Bool = true

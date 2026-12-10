@@ -68,7 +68,8 @@ struct NovaHomeView: View {
 
     private var subline: String {
         switch phase {
-        case .standby: return "Tippe auf Start oder sag „\(wakeWord)“."
+        case .standby: return store.guestOn ? "Gastmodus an. Sag „Gastmodus aus“, um ihn zu beenden."
+                                            : "Tippe auf Start oder sag „\(wakeWord)“."
         case .waiting: return "Nova wacht auf, wenn du ihren Namen sagst."
         case .starting: return "Die Stimme wird verbunden."
         case .listening: return glassesConnected ? "Über deine Brille." : "Über das iPhone."
@@ -96,6 +97,10 @@ struct NovaHomeView: View {
             if store.guestSupported { guestCard }
             lowerSection
         }
+        // Per Sprache ein-/ausgeschaltet? Nach jedem Gespräch den Zustand neu lesen.
+        .onChange(of: vm.agentState) { _, state in
+            if state == .listening || state == .idle { Task { await store.refreshGuest() } }
+        }
     }
 
     // MARK: Hauptkarte
@@ -107,6 +112,7 @@ struct NovaHomeView: View {
             HStack {
                 NovaMonoLabel(text: phaseLabel, icon: "waveform", color: NovaInk.text)
                 Spacer()
+                if store.guestOn { NovaStatusPill(text: "Gastmodus an", kind: .warn) }
                 NovaStatusPill(text: glassesConnected ? "Brille" : "iPhone", kind: glassesConnected ? .ok : .off)
             }
             Spacer(minLength: 18)
@@ -302,7 +308,7 @@ struct NovaHomeView: View {
     private var guestCard: some View {
         NovaGlowCard(glow: store.guestOn ? NovaGlow.rose : nil, from: .topLeading, strength: 0.5, padding: 16) {
             NovaSettingRow(icon: "person.crop.circle.badge.questionmark", title: "Gast-Modus",
-                           detail: store.guestOn ? "Jemand anderes trägt die Brille. Dein Gedächtnis bleibt zu."
+                           detail: store.guestOn ? "Gastmodus an: Dein Gedächtnis bleibt zu. Beenden: hier ausschalten oder sagen „Gastmodus aus“."
                                                  : "Wenn jemand anderes die Brille trägt: Dein Gedächtnis bleibt zu.") {
                 NovaToggle(isOn: Binding(get: { store.guestOn },
                                          set: { v in Task { await store.setGuest(v) } }))

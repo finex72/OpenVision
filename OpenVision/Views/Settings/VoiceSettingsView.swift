@@ -66,7 +66,7 @@ struct VoiceSettingsView: View {
                         Text("Wake Phrase")
                             .font(.caption)
                             .foregroundColor(.secondary)
-                        TextField("Ok Vision", text: $settingsManager.settings.wakeWord)
+                        TextField("Hey Nova", text: $settingsManager.settings.wakeWord)
                             .autocorrectionDisabled()
                     }
                 }
