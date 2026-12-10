@@ -71,7 +71,7 @@ struct NovaMemoryView: View {
             }
             .padding(.top, 22)
             Text("Nova lernt aus jedem Gespräch von selbst. Für alle Modelle, auf deinem Server gespeichert.")
-                .font(.system(size: 14))
+                .font(.novaSystem(size: 14))
                 .foregroundColor(NovaInk.text.opacity(0.66))
                 .padding(.top, 18)
         }
@@ -92,7 +92,7 @@ struct NovaMemoryView: View {
                     }
                 } label: {
                     Text("Sichern")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.novaSystem(size: 15, weight: .medium))
                         .foregroundColor(canSaveName ? NovaInk.text : NovaInk.text3)
                         .padding(.horizontal, 18)
                         .frame(height: 50)
@@ -103,7 +103,7 @@ struct NovaMemoryView: View {
             }
             .padding(.top, 12)
             if let nameNote {
-                Text(nameNote).font(.system(size: 13)).foregroundColor(NovaInk.text2).padding(.top, 8)
+                Text(nameNote).font(.novaSystem(size: 13)).foregroundColor(NovaInk.text2).padding(.top, 8)
             }
         }
     }
@@ -120,7 +120,7 @@ struct NovaMemoryView: View {
                 .tracking(-0.4)
                 .foregroundColor(NovaInk.text)
             Text("Ein Satz genügt. Meist reicht es, es Nova einfach zu sagen.")
-                .font(.system(size: 13))
+                .font(.novaSystem(size: 13))
                 .foregroundColor(NovaInk.text2)
                 .padding(.top, 2)
             NovaField(placeholder: "Ich trinke gern dunkel gerösteten Kaffee", text: $remember)
@@ -139,7 +139,7 @@ struct NovaMemoryView: View {
             }
             .padding(.top, 10)
             if let rememberNote {
-                Text(rememberNote).font(.system(size: 13)).foregroundColor(NovaInk.text2).padding(.top, 8)
+                Text(rememberNote).font(.novaSystem(size: 13)).foregroundColor(NovaInk.text2).padding(.top, 8)
             }
         }
     }
@@ -167,12 +167,12 @@ struct NovaMemoryView: View {
         if store.facts.isEmpty {
             NovaGlowCard {
                 Text("Noch nichts gelernt. Sag Nova zum Beispiel: „Ich bin allergisch gegen Nüsse.“ Sie merkt sich das von selbst.")
-                    .font(.system(size: 15))
+                    .font(.novaSystem(size: 15))
                     .foregroundColor(NovaInk.text2)
             }
         } else if visible.isEmpty {
             Text("Nichts gefunden.")
-                .font(.system(size: 15))
+                .font(.novaSystem(size: 15))
                 .foregroundColor(NovaInk.text2)
                 .padding(.top, 8)
         } else {
@@ -190,7 +190,7 @@ struct NovaMemoryView: View {
             NovaIconBadge(systemName: NovaNames.categoryIcon(f.category), size: 38)
             VStack(alignment: .leading, spacing: 4) {
                 Text(f.text)
-                    .font(.system(size: 16))
+                    .font(.novaSystem(size: 16))
                     .foregroundColor(NovaInk.text)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(meta(f))
@@ -204,7 +204,7 @@ struct NovaMemoryView: View {
                 Button(role: .destructive) { forgetting = f } label: { Label("Vergessen", systemImage: "trash") }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.novaSystem(size: 16, weight: .medium))
                     .foregroundColor(NovaInk.text2)
                     .frame(width: 36, height: 36)
                     .contentShape(Rectangle())

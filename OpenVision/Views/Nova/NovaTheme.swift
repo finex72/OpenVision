@@ -12,18 +12,33 @@ extension Color {
     }
 }
 
+extension Color {
+    /// Dunkel/hell je nach Darstellung (System, Dunkel oder Hell aus den Einstellungen).
+    init(novaDark dark: UInt32, light: UInt32) {
+        self.init(UIColor { trait in
+            let hex = trait.userInterfaceStyle == .light ? light : dark
+            return UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        })
+    }
+}
+
 enum NovaInk {
-    static let page = Color.black
-    static let card = Color(novaHex: 0x111113)
-    static let raised = Color(novaHex: 0x1C1C1F)
-    static let line = Color(novaHex: 0x26262A)
-    static let text = Color(novaHex: 0xF5F5F7)
-    static let text2 = Color(novaHex: 0xA1A1A8)
-    static let text3 = Color(novaHex: 0x6B6B72)
+    static let page = Color(novaDark: 0x000000, light: 0xF2F2F6)
+    static let card = Color(novaDark: 0x111113, light: 0xFFFFFF)
+    static let raised = Color(novaDark: 0x1C1C1F, light: 0xE9E9EF)
+    static let line = Color(novaDark: 0x26262A, light: 0xD4D4DC)
+    static let text = Color(novaDark: 0xF5F5F7, light: 0x111113)
+    static let text2 = Color(novaDark: 0xA1A1A8, light: 0x55555C)
+    static let text3 = Color(novaDark: 0x6B6B72, light: 0x85858C)
+    /// Schrift auf einer Fläche in der Textfarbe (weißer Knopf im Dunkeln, schwarzer im Hellen).
+    static let onText = Color(novaDark: 0x0A0A0B, light: 0xF5F5F7)
     static let tick = Color(novaHex: 0xD9F55B)
-    static let ok = Color(novaHex: 0x6EE0A8)
-    static let warn = Color(novaHex: 0xF5C25B)
-    static let bad = Color(novaHex: 0xFF7A5C)
+    static let ok = Color(novaDark: 0x6EE0A8, light: 0x14864F)
+    static let warn = Color(novaDark: 0xF5C25B, light: 0x9A6A00)
+    static let bad = Color(novaDark: 0xFF7A5C, light: 0xC2381A)
+    /// Abdunkelnde Folie (im Hellen aufhellend), z. B. hinter Symbolen auf Glühkarten.
+    static func veil(_ opacity: Double) -> Color { Color(novaDark: 0x000000, light: 0xFFFFFF).opacity(opacity) }
 }
 
 struct NovaGlow {
@@ -38,8 +53,14 @@ struct NovaGlow {
 }
 
 extension Font {
-    static let novaMono = Font.system(size: 11, weight: .medium, design: .monospaced)
-    static func novaLight(_ size: CGFloat) -> Font { .system(size: size, weight: .light) }
+    static var novaMono: Font { novaSystem(size: 11, weight: .medium, design: .monospaced) }
+    static func novaLight(_ size: CGFloat) -> Font { novaSystem(size: size, weight: .light) }
+
+    /// Wächst mit der Schriftgröße aus den iOS-Einstellungen (Dynamic Type), höchstens auf das 1,6-fache.
+    /// Die Oberfläche wird bei einer Änderung neu aufgebaut (NovaRootView, .id(dynamicTypeSize)).
+    static func novaSystem(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default) -> Font {
+        .system(size: min(UIFontMetrics.default.scaledValue(for: size), size * 1.6), weight: weight, design: design)
+    }
 }
 
 // MARK: - Karte mit Glühen
@@ -53,6 +74,7 @@ struct NovaGlowCard<Content: View>: View {
     let minHeight: CGFloat?
     let reach: CGFloat
     let content: Content
+    @Environment(\.colorScheme) private var scheme
 
     init(glow: NovaGlow? = nil, from: UnitPoint = .top, strength: Double = 1, selected: Bool = false,
          padding: CGFloat = 20, minHeight: CGFloat? = nil, reach: CGFloat = 0.95,
@@ -86,8 +108,8 @@ struct NovaGlowCard<Content: View>: View {
                 GeometryReader { g in
                     RadialGradient(
                         stops: [
-                            Gradient.Stop(color: glow.core.opacity(0.95 * strength), location: 0),
-                            Gradient.Stop(color: glow.edge.opacity(0.85 * strength), location: 0.38),
+                            Gradient.Stop(color: glow.core.opacity(0.95 * strength * (scheme == .light ? 0.4 : 1)), location: 0),
+                            Gradient.Stop(color: glow.edge.opacity(0.85 * strength * (scheme == .light ? 0.3 : 1)), location: 0.38),
                             Gradient.Stop(color: Color.clear, location: 1)
                         ],
                         center: from, startRadius: 0,
@@ -115,7 +137,7 @@ struct NovaMonoLabel: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if let icon { Image(systemName: icon).font(.system(size: 12, weight: .medium)) }
+            if let icon { Image(systemName: icon).font(.novaSystem(size: 12, weight: .medium)) }
             Text(text.uppercased()).font(.novaMono).tracking(1.1)
         }
         .foregroundColor(color)
@@ -143,8 +165,9 @@ struct NovaStatusPill: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(Capsule().fill(Color.black.opacity(0.35)))
+        .background(Capsule().fill(NovaInk.veil(0.35)))
         .overlay(Capsule().stroke(NovaInk.line, lineWidth: 1))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -177,17 +200,17 @@ struct NovaPillButton: View {
         Button(action: action) {
             HStack(spacing: 14) {
                 Text(title)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundColor(light ? Color(novaHex: 0x0A0A0B) : NovaInk.text)
+                    .font(.novaSystem(size: 16, weight: .medium))
+                    .foregroundColor(light ? NovaInk.onText : NovaInk.text)
                 Spacer(minLength: 8)
                 ZStack {
-                    Circle().fill(light ? Color(novaHex: 0x0A0A0B) : NovaInk.text)
+                    Circle().fill(light ? NovaInk.onText : NovaInk.text)
                     if loading {
-                        ProgressView().tint(light ? NovaInk.text : Color(novaHex: 0x0A0A0B))
+                        ProgressView().tint(light ? NovaInk.text : NovaInk.onText)
                     } else {
                         Image(systemName: icon)
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundColor(light ? NovaInk.text : Color(novaHex: 0x0A0A0B))
+                            .font(.novaSystem(size: 17, weight: .semibold))
+                            .foregroundColor(light ? NovaInk.text : NovaInk.onText)
                     }
                 }
                 .frame(width: 44, height: 44)
@@ -214,8 +237,8 @@ struct NovaGhostPill: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                if let icon { Image(systemName: icon).font(.system(size: 15, weight: .medium)) }
-                Text(title).font(.system(size: 15, weight: .medium))
+                if let icon { Image(systemName: icon).font(.novaSystem(size: 15, weight: .medium)) }
+                Text(title).font(.novaSystem(size: 15, weight: .medium))
             }
             .foregroundColor(destructive ? NovaInk.bad : NovaInk.text)
             .padding(.horizontal, 18)
@@ -244,7 +267,7 @@ struct NovaRoundIcon: View {
                 Circle().stroke(selected ? Color.clear : NovaInk.line, lineWidth: 1)
                 Image(systemName: systemName)
                     .font(.system(size: size * 0.38, weight: .medium))
-                    .foregroundColor(selected ? Color(novaHex: 0x0A0A0B) : NovaInk.text)
+                    .foregroundColor(selected ? NovaInk.onText : NovaInk.text)
             }
             .frame(width: size, height: size)
         }
@@ -261,8 +284,8 @@ struct NovaChip: View {
     var body: some View {
         Button(action: action) {
             Text(text)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundColor(selected ? Color(novaHex: 0x0A0A0B) : NovaInk.text)
+                .font(.novaSystem(size: 15, weight: .medium))
+                .foregroundColor(selected ? NovaInk.onText : NovaInk.text)
                 .lineLimit(1)
                 .padding(.horizontal, 16)
                 .frame(minHeight: 40)
@@ -298,9 +321,9 @@ struct NovaSettingRow<Trailing: View>: View {
         HStack(spacing: 14) {
             NovaIconBadge(systemName: icon)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 16, weight: .medium)).foregroundColor(NovaInk.text)
+                Text(title).font(.novaSystem(size: 16, weight: .medium)).foregroundColor(NovaInk.text)
                 if let detail {
-                    Text(detail).font(.system(size: 13)).foregroundColor(NovaInk.text2)
+                    Text(detail).font(.novaSystem(size: 13)).foregroundColor(NovaInk.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -321,7 +344,7 @@ struct NovaField: View {
             if let icon { Image(systemName: icon).foregroundColor(NovaInk.text2) }
             TextField("", text: $text, prompt: Text(placeholder).foregroundColor(NovaInk.text3))
                 .foregroundColor(NovaInk.text)
-                .font(.system(size: 16))
+                .font(.novaSystem(size: 16))
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
@@ -337,7 +360,7 @@ struct NovaScreenTitle: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.novaLight(40)).tracking(-1.2).foregroundColor(NovaInk.text)
             if let subtitle {
-                Text(subtitle).font(.system(size: 15)).foregroundColor(NovaInk.text2)
+                Text(subtitle).font(.novaSystem(size: 15)).foregroundColor(NovaInk.text2)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

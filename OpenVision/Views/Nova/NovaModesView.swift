@@ -42,7 +42,7 @@ struct NovaModesView: View {
             if store.modes.isEmpty {
                 NovaGlowCard {
                     Text(store.problem ?? "Die Modi erscheinen, sobald Nova erreichbar ist.")
-                        .font(.system(size: 15))
+                        .font(.novaSystem(size: 15))
                         .foregroundColor(NovaInk.text2)
                 }
             } else {
@@ -65,26 +65,26 @@ struct NovaModesView: View {
             NovaGlowCard(glow: style.glow, from: active ? .topLeading : .topTrailing,
                          strength: active ? 0.85 : 0.35, selected: active, padding: 18, minHeight: 176) {
                 HStack(alignment: .top) {
-                    NovaIconBadge(systemName: style.icon, size: 40, background: Color.black.opacity(0.35))
+                    NovaIconBadge(systemName: style.icon, size: 40, background: NovaInk.veil(0.35))
                     Spacer()
                     if active {
                         ZStack {
                             Circle().fill(NovaInk.text)
                             Image(systemName: "checkmark")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundColor(Color(novaHex: 0x0A0A0B))
+                                .font(.novaSystem(size: 13, weight: .bold))
+                                .foregroundColor(NovaInk.onText)
                         }
                         .frame(width: 28, height: 28)
                     }
                 }
                 Spacer(minLength: 12)
                 Text(m)
-                    .font(.system(size: 20, weight: .medium))
+                    .font(.novaSystem(size: 20, weight: .medium))
                     .foregroundColor(NovaInk.text)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Text(style.text)
-                    .font(.system(size: 13))
+                    .font(.novaSystem(size: 13))
                     .foregroundColor(NovaInk.text.opacity(0.62))
                     .multilineTextAlignment(.leading)
                     .padding(.top, 2)

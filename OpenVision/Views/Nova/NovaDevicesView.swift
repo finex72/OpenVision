@@ -89,7 +89,7 @@ struct NovaDevicesView: View {
     private var glassesCard: some View {
         NovaGlowCard(glow: .mint, from: .topLeading, strength: glassesConnected ? 0.7 : 0.3, padding: 20) {
             HStack(alignment: .top) {
-                NovaIconBadge(systemName: "eyeglasses", background: Color.black.opacity(0.35))
+                NovaIconBadge(systemName: "eyeglasses", background: NovaInk.veil(0.35))
                 Spacer()
                 NovaStatusPill(text: glassesConnected ? "Verbunden" : (glassesManager.isRegistered ? "Nicht verbunden" : "Nicht eingerichtet"),
                                kind: glassesConnected ? .ok : (glassesManager.isRegistered ? .warn : .off))
@@ -101,7 +101,7 @@ struct NovaDevicesView: View {
                 .padding(.top, 14)
             Text(glassesConnected ? "Mikrofon und Kamera laufen über die Meta-AI-App."
                                   : "Setze sie auf und öffne die Meta-AI-App, dann verbindet sie sich.")
-                .font(.system(size: 14))
+                .font(.novaSystem(size: 14))
                 .foregroundColor(NovaInk.text.opacity(0.66))
                 .padding(.top, 2)
 
@@ -117,7 +117,7 @@ struct NovaDevicesView: View {
                 }
                 .padding(.top, 14)
                 if let registerError {
-                    Text(registerError).font(.system(size: 13)).foregroundColor(NovaInk.bad).padding(.top, 6)
+                    Text(registerError).font(.novaSystem(size: 13)).foregroundColor(NovaInk.bad).padding(.top, 6)
                 }
             }
 
@@ -132,7 +132,7 @@ struct NovaDevicesView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
                         Text("Abstand: \(String(format: "%.1f", settingsManager.settings.fastCameraInterval)) s")
-                            .font(.system(size: 14)).foregroundColor(NovaInk.text)
+                            .font(.novaSystem(size: 14)).foregroundColor(NovaInk.text)
                         Spacer()
                         Stepper("", value: $settingsManager.settings.fastCameraInterval, in: 2...10, step: 0.5)
                             .labelsHidden()
@@ -145,7 +145,7 @@ struct NovaDevicesView: View {
                 }
                 .padding(.top, 8)
             } label: {
-                Text("Mehr zur Kamera").font(.system(size: 14)).foregroundColor(NovaInk.text2)
+                Text("Mehr zur Kamera").font(.novaSystem(size: 14)).foregroundColor(NovaInk.text2)
             }
             .tint(NovaInk.text2)
             .padding(.top, 8)
@@ -160,7 +160,7 @@ struct NovaDevicesView: View {
         let ready = cap?.status == "bereit"
         return NovaGlowCard(glow: glow, from: from, strength: ready ? 0.5 : 0.25, padding: 20) {
             HStack(alignment: .top) {
-                NovaIconBadge(systemName: icon, background: Color.black.opacity(0.35))
+                NovaIconBadge(systemName: icon, background: NovaInk.veil(0.35))
                 Spacer()
                 if let cap {
                     NovaStatusPill(text: ready ? "Bereit" : (cap.status == "aus" ? "Aus" : "Nicht eingerichtet"),
@@ -173,11 +173,11 @@ struct NovaDevicesView: View {
                 .foregroundColor(NovaInk.text)
                 .padding(.top, 14)
             Text(detail)
-                .font(.system(size: 14))
+                .font(.novaSystem(size: 14))
                 .foregroundColor(NovaInk.text.opacity(0.66))
                 .padding(.top, 2)
             if let hint = cap?.hint, !hint.isEmpty, !ready {
-                Text(hint).font(.system(size: 13)).foregroundColor(NovaInk.text2).padding(.top, 6)
+                Text(hint).font(.novaSystem(size: 13)).foregroundColor(NovaInk.text2).padding(.top, 6)
             }
             HStack(spacing: 10) {
                 ForEach(0..<controls.count, id: \.self) { i in
@@ -247,7 +247,7 @@ struct NovaDevicesView: View {
             NovaField(placeholder: "Kurzbefehl (optional), z. B. NovaMusik", text: $musicShortcut)
                 .padding(.top, 10)
             Text("Der Kurzbefehl bekommt den Titel als Text und kann die Wiedergabe selbst starten.")
-                .font(.system(size: 13))
+                .font(.novaSystem(size: 13))
                 .foregroundColor(NovaInk.text2)
                 .padding(.top, 8)
         }
@@ -275,7 +275,7 @@ struct NovaDevicesView: View {
             }
             if !store.summary.isEmpty {
                 Text(store.summary)
-                    .font(.system(size: 14))
+                    .font(.novaSystem(size: 14))
                     .foregroundColor(NovaInk.text)
                     .padding(.top, 12)
             }
@@ -297,7 +297,7 @@ struct NovaDevicesView: View {
     private func moreRow(_ icon: String, _ title: String, _ detail: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             NovaSettingRow(icon: icon, title: title, detail: detail) {
-                Image(systemName: "chevron.right").font(.system(size: 13, weight: .medium)).foregroundColor(NovaInk.text3)
+                Image(systemName: "chevron.right").font(.novaSystem(size: 13, weight: .medium)).foregroundColor(NovaInk.text3)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)

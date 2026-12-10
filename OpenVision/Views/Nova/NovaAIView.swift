@@ -21,7 +21,7 @@ struct NovaAIView: View {
                 NovaGlowCard(glow: .coral, from: .topTrailing, strength: 0.5) {
                     NovaMonoLabel(text: "Gehirn verbinden", icon: "link", color: NovaInk.text)
                     Text("Ohne Adresse und Token kann die App dein Gehirn nicht fragen.")
-                        .font(.system(size: 15)).foregroundColor(NovaInk.text.opacity(0.8)).padding(.top, 8)
+                        .font(.novaSystem(size: 15)).foregroundColor(NovaInk.text.opacity(0.8)).padding(.top, 8)
                     NovaPillButton(title: "Einstellungen öffnen", icon: "gearshape", light: true) { openSheet(.settings) }
                         .padding(.top, 14)
                 }
@@ -54,7 +54,7 @@ struct NovaAIView: View {
                 .minimumScaleFactor(0.6)
             Text(ready ? "Anbieter: \(NovaNames.provider(store.defaultProvider ?? ""))"
                        : "Das Gehirn meldet gerade keinen bereiten Anbieter.")
-                .font(.system(size: 14))
+                .font(.novaSystem(size: 14))
                 .foregroundColor(NovaInk.text.opacity(0.66))
                 .padding(.top, 4)
         }
@@ -67,7 +67,7 @@ struct NovaAIView: View {
         if configured.isEmpty {
             NovaGlowCard {
                 Text(store.api == nil ? "Verbinde zuerst dein Gehirn." : "Noch keine Anbieter geladen. Zieh zum Aktualisieren nach unten.")
-                    .font(.system(size: 15)).foregroundColor(NovaInk.text2)
+                    .font(.novaSystem(size: 15)).foregroundColor(NovaInk.text2)
             }
         } else {
             NovaGlowCard(padding: 6) {
@@ -85,7 +85,7 @@ struct NovaAIView: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(NovaNames.provider(p.id))
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.novaSystem(size: 18, weight: .medium))
                     .foregroundColor(NovaInk.text)
                 Spacer()
                 if paused, let until = p.limitedUntil {
@@ -95,7 +95,7 @@ struct NovaAIView: View {
                 }
             }
             Text(p.paid ? "Bezahlt" : "Im Abo oder kostenlos")
-                .font(.system(size: 14))
+                .font(.novaSystem(size: 14))
                 .foregroundColor(NovaInk.text2)
             Text(usageLine(p))
                 .font(.novaMono)
