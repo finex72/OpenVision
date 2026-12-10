@@ -94,12 +94,15 @@ final class NativeToolRegistry {
         // Log the tool name and which parameters it received — NOT the values, which can be private
         // (note text, event titles, clipboard contents).
         NSLog("[NativeTool] ▶ %@ (%@)", name, args.keys.sorted().joined(separator: ", "))
+        NovaToolEvents.began(tool: name)   // Oberfläche: "Führt aus: …"
         do {
             let result = try await tool.execute(args: args)
             NSLog("[NativeTool] ✔ %@", name)
+            NovaToolEvents.finished(tool: name, args: args, result: result)
             return result
         } catch {
             NSLog("[NativeTool] ✘ %@ failed: %@", name, "\(error)")
+            NovaToolEvents.finished(tool: name, args: args, result: nil)
             return "That didn't work: \(error.localizedDescription)"
         }
     }
