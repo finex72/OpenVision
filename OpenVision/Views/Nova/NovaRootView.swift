@@ -1,7 +1,6 @@
 // Nova - NovaRootView.swift
 // Rahmen der Nova-Oberfläche: fünf Bildschirme (Home, Modi, Gedächtnis, Geräte, KI), schwebende Leiste unten.
-// Die bisherige Sprachansicht (VoiceAgentView) bleibt als einzige Instanz eingebaut, weil sie die Sprachsitzung
-// verdrahtet (Wake-Word, TTS, Brille). Sie ist unsichtbar, bis "Gespräch öffnen" gedrückt wird.
+// Die Sprachsitzung hängt an NovaVoiceHost (unsichtbar, ohne Animationen); die Gesprächsansicht ist NovaConversationView.
 
 import SwiftUI
 
@@ -51,8 +50,8 @@ struct NovaTabBar: View {
                             Circle().fill(NovaInk.text).matchedGeometryEffect(id: "ball", in: ball)
                         }
                         Image(systemName: tab.icon)
-                            .font(.system(size: 21, weight: .regular))
-                            .foregroundColor(selected == tab ? Color(novaHex: 0x0A0A0B) : NovaInk.text2)
+                            .font(.novaSystem(size: 21, weight: .regular))
+                            .foregroundColor(selected == tab ? NovaInk.onText : NovaInk.text2)
                     }
                     .frame(width: 54, height: 54)
                     .frame(maxWidth: .infinity)
@@ -80,14 +79,25 @@ struct NovaRootView: View {
     @EnvironmentObject var settingsManager: SettingsManager
     @EnvironmentObject var glassesManager: GlassesManager
     @EnvironmentObject var conversationManager: ConversationManager
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @StateObject private var store = NovaStore()
+    @ObservedObject private var live = NovaLive.shared
+    @AppStorage("novaAppearance") private var appearance = "system"
     @State private var tab: NovaTab = .home
     @State private var sheet: NovaSheet?
     @State private var showConversation = false
 
     private var connectionKey: String {
         settingsManager.settings.openAIBaseURL + "|" + settingsManager.settings.openAIAPIKey
+    }
+
+    private var scheme: ColorScheme? {
+        switch appearance {
+        case "dark": return .dark
+        case "light": return .light
+        default: return nil
+        }
     }
 
     var body: some View {
@@ -104,35 +114,24 @@ struct NovaRootView: View {
             }
             .ignoresSafeArea(.keyboard)
 
-            // Die eine VoiceAgentView: unsichtbar und winzig, solange der Nova-Home-Bildschirm führt.
-            VoiceAgentView()
-                .frame(maxWidth: showConversation ? CGFloat.infinity : 1, maxHeight: showConversation ? CGFloat.infinity : 1)
-                .clipped()
-                .opacity(showConversation ? 1 : 0)
-                .allowsHitTesting(showConversation)
-                .accessibilityHidden(!showConversation)
-                .zIndex(showConversation ? 10 : -1)
+            NovaVoiceHost()
 
             if showConversation {
-                VStack {
-                    Spacer()
-                    Button {
-                        showConversation = false
-                    } label: {
-                        Label("Zurück zu Nova", systemImage: "chevron.down")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(NovaInk.text)
-                            .padding(.horizontal, 20)
-                            .frame(height: 46)
-                            .background(Capsule().fill(NovaInk.raised))
-                            .overlay(Capsule().stroke(NovaInk.line, lineWidth: 1))
-                    }
-                    .padding(.bottom, 24)
-                }
-                .zIndex(11)
+                NovaConversationView(close: { showConversation = false },
+                                     openSettings: { showConversation = false; sheet = .settings })
+                    .environmentObject(store)
+                    .transition(.move(edge: .bottom))
+                    .zIndex(10)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: tab)
+        .animation(.easeInOut(duration: 0.25), value: showConversation)
+        .preferredColorScheme(scheme)
+        // Dynamic Type: die Schriftgrößen werden beim Zeichnen berechnet, deshalb bei einer Änderung neu aufbauen.
+        .id(dynamicTypeSize)
+        .onChange(of: live.phase) { old, new in
+            if let e = NovaHapticLogic.event(from: old, to: new) { NovaHaptics.play(e) }
+        }
         .task(id: connectionKey) {
             store.api = NovaAPI(settings: settingsManager.settings)
             while !Task.isCancelled {
@@ -143,13 +142,14 @@ struct NovaRootView: View {
         .sheet(item: $sheet) { item in
             switch item {
             case .settings:
-                SettingsView()
+                NovaSettingsView()
+                    .environmentObject(store)
                     .environmentObject(settingsManager)
                     .environmentObject(glassesManager)
             case .history:
-                ConversationListView()
+                NovaHistoryView()
+                    .environmentObject(store)
                     .environmentObject(settingsManager)
-                    .environmentObject(glassesManager)
                     .environmentObject(conversationManager)
             case .meetings:
                 MeetingsView()
