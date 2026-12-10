@@ -67,6 +67,7 @@ struct NovaConversationView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 18) {
                             statusBlock
+                            NovaJobsWorkingLine()
                             meetingBanner
                             problems
                             if settingsManager.settings.showTranscripts { talk }

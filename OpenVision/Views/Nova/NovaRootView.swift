@@ -80,6 +80,7 @@ struct NovaRootView: View {
     @EnvironmentObject var glassesManager: GlassesManager
     @EnvironmentObject var conversationManager: ConversationManager
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
 
     @StateObject private var store = NovaStore()
     @ObservedObject private var live = NovaLive.shared
@@ -134,11 +135,14 @@ struct NovaRootView: View {
         }
         .task(id: connectionKey) {
             store.api = NovaAPI(settings: settingsManager.settings)
+            JobsStore.shared.configure(api: store.api)
+            JobsStore.shared.setActive(scenePhase == .active)
             while !Task.isCancelled {
                 await store.refreshCore()
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
             }
         }
+        .onChange(of: scenePhase) { _, new in JobsStore.shared.setActive(new == .active) }
         .sheet(item: $sheet) { item in
             switch item {
             case .settings:

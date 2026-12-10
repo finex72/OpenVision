@@ -2049,6 +2049,21 @@ final class VoiceAgentViewModel: ObservableObject {
         }
     }
 
+    /// Nova-Jobs: Ansage sprechen und zurückkehren, wenn sie verklungen ist (Aufrufer sorgt dafür, dass sonst niemand spricht).
+    func speakJobLine(_ text: String) async {
+        speakNotice(text)
+        await waitForSpeechToFinish(timeout: 45)
+    }
+
+    /// Nach einer Rückfrage sofort zuhören. Läuft eine Sitzung, hat das Ende der Ansage das Zuhören schon angestoßen.
+    func listenForJobAnswer() {
+        if isSessionActive {
+            if voiceCommandService.state == .idle { voiceCommandService.enterConversationMode() }
+        } else {
+            startSession()
+        }
+    }
+
     private func waitForSpeechToFinish(timeout: TimeInterval) async {
         // Give the engine a moment to start, then wait for it to go quiet.
         try? await Task.sleep(nanoseconds: 300_000_000)

@@ -57,6 +57,7 @@ struct NovaHomeView: View {
             if let e = vm.errorMessage { errorCard(NovaProblems.from(e)) }
             hero
             statusRow
+            NovaJobsSection()
             recentSection
             examplesSection
         }
