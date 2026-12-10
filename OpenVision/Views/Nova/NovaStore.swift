@@ -120,6 +120,9 @@ final class NovaStore: ObservableObject {
     @Published var mitschnittOn = false
     @Published var mitschnittCount = 0
     @Published var summary = ""
+    /// Gast-Modus: nur sichtbar, wenn das Gehirn GET /nova/api/guest kennt.
+    @Published var guestSupported = false
+    @Published var guestOn = false
 
     var api: NovaAPI?
 
@@ -147,6 +150,12 @@ final class NovaStore: ObservableObject {
             mode = m["mode"] as? String ?? mode
             let p = try await api.call("GET", "/profile")
             parseProfile(p)
+            if let g = try? await api.call("GET", "/guest") {
+                guestSupported = true
+                guestOn = g["on"] as? Bool ?? false
+            } else {
+                guestSupported = false
+            }
             problem = nil
         } catch {
             online = false
@@ -254,6 +263,13 @@ final class NovaStore: ObservableObject {
         visionMemory = on
         do { _ = try await api?.call("PUT", "/settings", body: ["vision_memory": ["on": on]]) }
         catch { visionMemory = old }
+    }
+
+    func setGuest(_ on: Bool) async {
+        let old = guestOn
+        guestOn = on
+        do { _ = try await api?.call("PUT", "/guest", body: ["on": on]) }
+        catch { guestOn = old }
     }
 
     func syncFastCamera(_ on: Bool, _ interval: Double) async {

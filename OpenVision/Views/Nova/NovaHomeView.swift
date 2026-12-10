@@ -93,6 +93,7 @@ struct NovaHomeView: View {
                 glassesTile
                 modeTile
             }
+            if store.guestSupported { guestCard }
             lowerSection
         }
     }
@@ -293,6 +294,19 @@ struct NovaHomeView: View {
                 .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .stroke(Color.white.opacity(0.14), lineWidth: 1))
             if !mine { Spacer(minLength: 36) }
+        }
+    }
+
+    // MARK: Gast-Modus
+
+    private var guestCard: some View {
+        NovaGlowCard(glow: store.guestOn ? NovaGlow.rose : nil, from: .topLeading, strength: 0.5, padding: 16) {
+            NovaSettingRow(icon: "person.crop.circle.badge.questionmark", title: "Gast-Modus",
+                           detail: store.guestOn ? "Jemand anderes trägt die Brille. Dein Gedächtnis bleibt zu."
+                                                 : "Wenn jemand anderes die Brille trägt: Dein Gedächtnis bleibt zu.") {
+                NovaToggle(isOn: Binding(get: { store.guestOn },
+                                         set: { v in Task { await store.setGuest(v) } }))
+            }
         }
     }
 
