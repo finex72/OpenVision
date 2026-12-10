@@ -29,6 +29,9 @@ struct NovaDevicesView: View {
     @EnvironmentObject var glassesManager: GlassesManager
     @AppStorage("speechLocale") private var speechLocale = "de-DE"
     @AppStorage(MusicTool.shortcutKey) private var musicShortcut = ""
+    @AppStorage(BrainVoice.selectionKey) private var novaVoice = "brain"
+    @AppStorage(BrainVoice.voiceKey) private var brainVoiceName = ""
+    @State private var brainVoices: [String] = []
 
     let openSheet: (NovaSheet) -> Void
 
@@ -49,11 +52,15 @@ struct NovaDevicesView: View {
             remoteCard(id: "laptop", title: "Laptop", icon: "laptopcomputer", glow: .rose, from: .bottomLeading,
                        detail: "Läuft auf dem Rechner, auf dem dein Gehirn läuft.", controls: Self.laptopButtons)
             languageCard
+            voiceCard
             musicCard
             mitschnittCard
             moreCard
         }
-        .task { await store.loadDevices() }
+        .task {
+            await store.loadDevices()
+            if let api = store.api { brainVoices = await api.ttsVoices() }
+        }
         .onChange(of: settingsManager.settings.fastCameraEnabled) { _, on in
             Task { await store.syncFastCamera(on, settingsManager.settings.fastCameraInterval) }
         }
@@ -202,12 +209,41 @@ struct NovaDevicesView: View {
         }
     }
 
+    // MARK: Stimme
+
+    private var voiceCard: some View {
+        NovaGlowCard(padding: 18) {
+            NovaSettingRow(icon: "speaker.wave.2", title: "Stimme",
+                           detail: novaVoice == "system"
+                               ? "System: die beste deutsche Stimme auf dem iPhone. Schnell, klingt aber nach Roboter."
+                               : "Brain: natürliche Stimme von deinem Gehirn. Ist sie zu langsam oder nicht erreichbar, spricht die Systemstimme.") { EmptyView() }
+            HStack(spacing: 8) {
+                NovaChip(text: "Brain", selected: novaVoice != "system") { novaVoice = "brain" }
+                NovaChip(text: "System", selected: novaVoice == "system") { novaVoice = "system" }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 10)
+            if novaVoice != "system", brainVoices.count > 1 {
+                // Die Stimmen, die das Gehirn anbietet (leer = sein Standard).
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        NovaChip(text: "Standard", selected: brainVoiceName.isEmpty) { brainVoiceName = "" }
+                        ForEach(brainVoices, id: \.self) { v in
+                            NovaChip(text: v, selected: brainVoiceName == v) { brainVoiceName = v }
+                        }
+                    }
+                }
+                .padding(.top, 8)
+            }
+        }
+    }
+
     // MARK: Musik
 
     private var musicCard: some View {
         NovaGlowCard(padding: 18) {
             NovaSettingRow(icon: "music.note", title: "Musik",
-                           detail: "„Spiele Wonderful Dream auf Spotify“. Ohne Kurzbefehl öffnet Nova die Suche in Spotify, du tippst einmal auf den Treffer.") { EmptyView() }
+                           detail: "„Spiele Wonderful Dream“. Das Gehirn findet den Titel, die App spielt ihn selbst ab, auch im Hintergrund über die Brille. Ein Kurzbefehl ist nur der zweite Weg, falls das Gehirn nichts findet.") { EmptyView() }
             NovaField(placeholder: "Kurzbefehl (optional), z. B. NovaMusik", text: $musicShortcut)
                 .padding(.top, 10)
             Text("Der Kurzbefehl bekommt den Titel als Text und kann die Wiedergabe selbst starten.")

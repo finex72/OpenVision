@@ -25,6 +25,11 @@ struct CloudVoiceProvider {
     let selectedVoice: @MainActor () -> String
     /// One sentence in `voice` → WAV bytes (plus the HTTP response, for the status code).
     let synthesize: @MainActor (_ text: String, _ voice: String) async throws -> (Data, URLResponse)
+    /// Longest wait for one sentence; later, the Apple voice takes over that sentence.
+    var deadline: TimeInterval = CloudTTSService.clipTimeout
+    /// A sentence failed or timed out / arrived fine (lets a provider pause itself while it is down).
+    var onFailure: (@MainActor () -> Void)?
+    var onSuccess: (@MainActor () -> Void)?
 }
 
 @MainActor
@@ -259,32 +264,53 @@ final class CloudTTSService: ObservableObject {
 
     /// One sentence → decoded PCM, or nil on failure (logged; the rest of the reply still plays).
     private func synthesize(_ text: String, voice: String) async -> AVAudioPCMBuffer? {
+        // The request runs as its own task so a deadline (or stop()) can cancel just it.
+        let started = provider
+        let request = Task { try await started.synthesize(text, voice) }
+        let timedOut = DeadlineFlag()
+        let timer = Task { [deadline = provider.deadline] in
+            try? await Task.sleep(for: .seconds(deadline))
+            if !Task.isCancelled { timedOut.fired = true; request.cancel() }
+        }
+        defer { timer.cancel() }
         do {
-            let (data, response) = try await provider.synthesize(text, voice)
+            let (data, response) = try await withTaskCancellationHandler {
+                try await request.value
+            } onCancel: { request.cancel() }
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 let message = CloudChat.errorMessage(from: data)
                     ?? "HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"
                 NSLog("[%@] request failed: %@", provider.name, message)
                 lastFailure = message
+                provider.onFailure?()
                 return nil
             }
-            return try Self.decodeWAV(data)
+            let buffer = try Self.decodeAudio(data)
+            if buffer != nil { provider.onSuccess?() } else { provider.onFailure?() }
+            return buffer
         } catch {
+            if timedOut.fired {
+                NSLog("[%@] clip took longer than %.1f s, the Apple voice speaks this sentence", provider.name, provider.deadline)
+                provider.onFailure?()
+                return nil
+            }
             // stop() cancels in-flight requests; URLSession reports that as URLError(.cancelled),
             // not CancellationError. That's a barge-in, not a failure, and recording it would
             // pin an error on the next reply.
             if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
                 return nil
             }
+            provider.onFailure?()
             NSLog("[%@] synthesis failed: %@", provider.name, "\(error)")
             lastFailure = error.localizedDescription
             return nil
         }
     }
 
-    /// WAV bytes → a float PCM buffer in the file's own format (24 kHz mono from both providers).
-    nonisolated static func decodeWAV(_ data: Data) throws -> AVAudioPCMBuffer? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cloud-tts-\(UUID().uuidString).wav")
+    /// Audio bytes (WAV, MP3 or M4A by their header) → a float PCM buffer in the file's own format.
+    nonisolated static func decodeAudio(_ data: Data) throws -> AVAudioPCMBuffer? {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cloud-tts-\(UUID().uuidString).\(audioExtension(for: data))")
         try data.write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         let file = try AVAudioFile(forReading: url)
@@ -344,6 +370,9 @@ final class CloudTTSService: ObservableObject {
 }
 
 extension CloudTTSService: NeuralSpeechEngine {}
+
+/// Set by the deadline timer of one request (read after that request ends).
+final class DeadlineFlag: @unchecked Sendable { var fired = false }
 
 // MARK: - Apple voice fallback
 

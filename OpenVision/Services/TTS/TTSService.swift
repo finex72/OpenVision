@@ -50,9 +50,18 @@ final class TTSService: NSObject, ObservableObject {
             return voice
         }
 
-        // Fall back to default English voice
-        return AVSpeechSynthesisVoice(language: "de-DE")
+        return bestGermanVoice
     }
+
+    /// The best installed German voice: Premium, then Enhanced, then the default one (de-DE first).
+    /// Computed once; the list only changes when the user downloads a voice (then: restart the app).
+    static let bestGermanVoice: AVSpeechSynthesisVoice? = {
+        let german = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("de") }
+        let best = german.max { a, b in
+            (a.quality.rawValue, a.language == "de-DE" ? 1 : 0) < (b.quality.rawValue, b.language == "de-DE" ? 1 : 0)
+        }
+        return best ?? AVSpeechSynthesisVoice(language: "de-DE")
+    }()
 
     /// Get all available voices for a language
     static func availableVoices(for languageCode: String = "de") -> [AVSpeechSynthesisVoice] {

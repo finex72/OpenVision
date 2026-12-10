@@ -843,10 +843,9 @@ final class VoiceCommandService: ObservableObject {
     }
 
     /// Brain-Whisper is the default recognizer; Apple's text is only the live display and the fallback
-    /// for when the Brain can't be reached. (Old setting "speechEngine" == "apple" still opts out.)
+    /// for when the Brain can't be reached. (The old "speechEngine" setting is gone and ignored.)
     private var isBrainTranscriptionOn: Bool {
-        UserDefaults.standard.string(forKey: "speechEngine") != "apple"
-            && NovaAPI(settings: SettingsManager.shared.settings) != nil
+        NovaAPI(settings: SettingsManager.shared.settings) != nil
     }
 
     /// Handle command complete

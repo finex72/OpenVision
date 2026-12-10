@@ -26,6 +26,8 @@ protocol NeuralSpeechEngine: AnyObject {
 enum NeuralSpeech {
     /// The selected neural engine if it can speak right now, else nil (→ Apple system voice).
     static func active(_ settings: AppSettings) -> NeuralSpeechEngine? {
+        // "Stimme: Brain" (Standard): natürliche Stimme vom Gehirn, sonst gleich die Systemstimme.
+        if BrainVoice.isSelected { return BrainVoice.isAvailable ? CloudTTSService.brain : nil }
         switch settings.ttsEngine {
         case .appleSystem: return nil
         case .kokoro: return KokoroTTSService.shared.isModelReady ? KokoroTTSService.shared : nil
@@ -38,12 +40,14 @@ enum NeuralSpeech {
     /// the setting can change mid-reply.
     static var isAnySpeaking: Bool {
         KokoroTTSService.shared.isSpeaking || CloudTTSService.grok.isSpeaking || CloudTTSService.openAI.isSpeaking
+            || CloudTTSService.brain.isSpeaking
     }
 
     static func stopAll() {
         KokoroTTSService.shared.stop()
         CloudTTSService.grok.stop()
         CloudTTSService.openAI.stop()
+        CloudTTSService.brain.stop()
     }
 }
 
