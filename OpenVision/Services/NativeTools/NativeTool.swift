@@ -61,6 +61,7 @@ final class NativeToolRegistry {
             MeetingsTool(),
             CallTool(),
             IdentifySongTool(),
+            MusicTool(),
         ]
         var map: [String: NativeTool] = [:]
         for t in all { map[t.name] = t }
