@@ -40,12 +40,27 @@ struct NovaAPI {
         return any as? [String: Any] ?? [:]
     }
 
-    /// Brain-Whisper: POST /nova/api/transcribe with a WAV (16 kHz mono). nil on any failure
-    /// (no Groq key in the Brain = 503, offline, empty) so the caller keeps Apple's text.
-    func transcribe(wav: Data, language: String, hint: String) async -> String? {
+    /// Antwort von POST /nova/api/transcribe. Außer `text` ist alles optional.
+    struct TranscribeResult: Equatable {
+        var text: String
+        var noSpeech = false
+        var confidence: Double?
+        var durationSeconds: Double?
+    }
+
+    /// Brain-Whisper: WAV (16 kHz mono) hochladen. nil nur, wenn das Brain nicht antwortet
+    /// (offline, 503, Zeitüberschreitung); leerer Text mit `noSpeech` ist eine gültige Antwort.
+    func transcribe(wav: Data, language: String, hint: String) async -> TranscribeResult? {
         let body: [String: Any] = ["audio_b64": wav.base64EncodedString(), "language": language, "hint": hint]
-        guard let r = try? await call("POST", "/transcribe", body: body, timeout: 20) else { return nil }
-        let text = (r["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return text.isEmpty ? nil : text
+        guard let r = try? await call("POST", "/transcribe", body: body, timeout: 30) else { return nil }
+        return Self.parseTranscribe(r)
+    }
+
+    static func parseTranscribe(_ r: [String: Any]) -> TranscribeResult {
+        TranscribeResult(
+            text: (r["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+            noSpeech: r["no_speech"] as? Bool ?? false,
+            confidence: (r["confidence"] as? NSNumber)?.doubleValue,
+            durationSeconds: (r["duration_s"] as? NSNumber)?.doubleValue)
     }
 }

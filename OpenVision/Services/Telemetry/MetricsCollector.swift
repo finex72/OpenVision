@@ -115,7 +115,7 @@ final class MetricsCollector: ObservableObject {
     }
 
     /// First output token from the model.
-    func markFirstToken() { setIfUnset(\.firstTokenAt) }
+    func markFirstToken() { NovaTimeline.shared.mark("erster_Token"); setIfUnset(\.firstTokenAt) }
 
     /// Generation finished. `tokenCount` and `duration` come from the generation library's own
     /// completion info (exact token ids and decode time) — not from counting chunks or from
@@ -155,6 +155,7 @@ final class MetricsCollector: ObservableObject {
     /// glasses"), and without the gate one of those starting mid-turn would stamp the turn's
     /// first-audio with sound that is not its reply.
     func markFirstAudio() {
+        NovaTimeline.shared.mark("erste_Silbe")
         guard currentTurn?.ttsRequestedAt != nil else { return }
         setIfUnset(\.firstAudioAt)
     }

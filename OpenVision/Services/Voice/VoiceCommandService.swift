@@ -140,8 +140,17 @@ final class VoiceCommandService: ObservableObject {
     /// Audio of the current turn (16 kHz mono) for the Brain-Whisper transcription.
     private let recorder = UtteranceRecorder()
 
-    /// True while a Brain-Whisper request for this turn is in flight.
-    private var brainBusy = false
+    /// Text of earlier recognizer runs of THIS turn. Apple ends a run on every longer pause (isFinal)
+    /// or after about a minute; that is not the end of the turn, so the text is carried over.
+    private var carriedText = ""
+    /// VAD heard a voice in this turn (even if Apple produced no text yet): Brain-Whisper decides then.
+    private var hasVoiceThisTurn = false
+    /// Bumped on every speech start: a speculative upload from before it is obsolete.
+    private var speechEpoch = 0
+    /// Brain-Whisper request started the moment silence began, in parallel to the pause wait.
+    private var speculative: (epoch: Int, task: Task<EndpointLogic.Verdict, Never>)?
+    /// Right after Nova stops talking the mic still hears the room ringing out: no voice counts before this.
+    private var echoGuardUntil = Date.distantPast
 
     /// Set when the wake word started a turn; the view model consumes it in `startSession` so it
     /// neither restarts the recognizer nor drops the rest of the sentence ("Hey Nova, wie ist das Wetter?").
@@ -154,8 +163,8 @@ final class VoiceCommandService: ObservableObject {
         return wakeCarry
     }
 
-    /// True once VAD has told us speech stopped and we're waiting out `Constants.Voice
-    /// .vadCommitGrace` before committing the turn. Cleared if speech resumes.
+    /// True once VAD has told us speech stopped and we're waiting out
+    /// the pause from `EndpointLogic` before committing the turn. Cleared if speech resumes.
     private var vadCommitPending = false
 
     /// Tracks if user has started speaking in this turn
@@ -178,11 +187,22 @@ final class VoiceCommandService: ObservableObject {
     private func setupSpeechDetector() {
         speechDetector.onSpeechStart = { [weak self] in
             guard let self else { return }
-            // Speech resumed — whatever pause we were counting out was mid-sentence, not the end.
+            // Speech resumed: whatever pause we were counting out was mid-sentence, not the end.
             self.vadSpeaking = true
+            self.speechEpoch += 1
+            self.speculative?.task.cancel()
+            self.speculative = nil
             self.vadCommitPending = false
             self.silenceTimer?.invalidate()
             self.silenceTimer = nil
+            guard self.state == .listening || self.state == .conversationMode else { return }
+            guard Date() >= self.echoGuardUntil else { return }   // Nova's own tail, not the user
+            if !self.hasVoiceThisTurn {
+                self.hasVoiceThisTurn = true
+                self.conversationTimeoutTimer?.invalidate()
+                // The user is talking: now the long limit counts, not the 10 s "nobody said anything".
+                self.startCommandTimeout(EndpointLogic.maxTurnSeconds)
+            }
         }
         speechDetector.onSpeechEnd = { [weak self] in
             self?.vadSpeaking = false
@@ -191,31 +211,35 @@ final class VoiceCommandService: ObservableObject {
         Task { await speechDetector.start() }
     }
 
-    /// VAD says the mic went quiet. This is the signal the old timer was only ever approximating,
-    /// so the wait after it can be short: Silero has already absorbed ~0.75s of hysteresis, and
-    /// speech resuming cancels this via `onSpeechStart`.
-    private func handleSpeechEnded(grace: TimeInterval = Constants.Voice.vadCommitGrace) {
-        // Only the command-capture states commit a turn; idle/processing ignore end-of-speech.
+    /// VAD says the mic went quiet (after its own ~0.75 s). Whether that is the END of the turn is
+    /// decided by `EndpointLogic`: a closed sentence waits ~1.3 s in total, an open one ("…und", "ähm")
+    /// ~2.4 s. Speech resuming cancels everything via `onSpeechStart`.
+    private func handleSpeechEnded(extraDelay: TimeInterval = 0) {
         guard state == .listening || state == .conversationMode else { return }
-        guard hasSpokenThisTurn, !currentTranscription.isEmpty else {
-            // VAD heard speech but Apple produced (almost) nothing: ask the Brain's Whisper.
-            if currentTranscription.count < 3, recorder.liveSeconds >= 1.0 {
-                transcribeWithBrain(apple: "", fromIdleSilence: true)
-            }
-            return
-        }
+        guard hasSpokenThisTurn || hasVoiceThisTurn else { return }
+        guard EndpointLogic.isLongEnough(speechSeconds: recorder.liveSeconds, transcript: currentTranscription) else { return }
 
-        print("[VoiceCommand] VAD end-of-speech → committing in \(grace)s: '\(currentTranscription)'")
-        // Turn latency starts counting from the moment the user actually stopped talking.
+        let text = currentTranscription
+        print("[VoiceCommand] Pause erkannt, warte \(EndpointLogic.delayAfterVADEnd(for: text) + extraDelay)s: '\(text)'")
+        NovaTimeline.shared.begin("ende_sprache")
         MetricsCollector.shared.markSpeechEnd()
+        scheduleCommit(after: EndpointLogic.delayAfterVADEnd(for: text) + extraDelay)
+        // Brain-Whisper already listens to the audio while we wait out the pause.
+        if speculative == nil, !EndpointLogic.looksOpen(text), isBrainTranscriptionOn {
+            if let task = makeBrainTask() { speculative = (speechEpoch, task) }
+        }
+    }
+
+    /// Commit the turn after `delay` of silence, unless speech resumes (then `onSpeechStart` cancels).
+    private func scheduleCommit(after delay: TimeInterval) {
         vadCommitPending = true
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(
-            withTimeInterval: grace, repeats: false
-        ) { [weak self] _ in
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.vadCommitPending else { return }
                 self.vadCommitPending = false
+                // Never cut the user off: if the mic hears a voice right now, wait for its end event.
+                guard !self.vadSpeaking else { return }
                 self.handleSilenceTimeout()
             }
         }
@@ -337,6 +361,9 @@ final class VoiceCommandService: ObservableObject {
             Task { @MainActor in
                 guard let self, generation == self.recognitionGeneration else { return }  // zombie task
                 self.handleRecognitionResult(result: result, error: error)
+                // The handler may have restarted the recognizer itself (carried-over final): then this
+                // task is already replaced and must not schedule yet another restart.
+                guard generation == self.recognitionGeneration else { return }
                 self.restartIfRecognizerEnded(result: result, error: error)
             }
         }
@@ -371,9 +398,11 @@ final class VoiceCommandService: ObservableObject {
         // conversation timeout returned to idle with a dead recognizer — and every "Ok Vision"
         // after that hit silence. (`.listening`/`.processing` are excluded on purpose: their
         // restarts are owned by handleCommandComplete / the TTS flow.)
-        let needsAlwaysOnRecognizer = (state == .idle && isWakeWordEnabled) || state == .conversationMode
+        let needsAlwaysOnRecognizer = (state == .idle && isWakeWordEnabled) || state == .conversationMode || state == .listening
         guard ended, isListening, needsAlwaysOnRecognizer else { return }
         if let error { print("[VoiceCommand] Recognizer ended (\(error.localizedDescription)) — will relaunch listener") }
+        // Mid-turn the words so far must survive the new run.
+        if state == .listening || state == .conversationMode { carriedText = currentTranscription }
         scheduleWakeWordRestart()
     }
 
@@ -391,7 +420,7 @@ final class VoiceCommandService: ObservableObject {
             // mode. The state may legitimately have flipped between scheduling and firing (e.g.
             // conversationMode → timeout → idle); both still need a live recognizer.
             let stillNeedsRecognizer = (self.state == .idle && self.isWakeWordEnabled)
-                || self.state == .conversationMode
+                || self.state == .conversationMode || self.state == .listening
             guard self.isListening, stillNeedsRecognizer else { return }
             self.lastRecognizerRestart = Date()
             self.restartRecognition()
@@ -427,6 +456,9 @@ final class VoiceCommandService: ObservableObject {
         isListening = false
         state = .idle
         currentTranscription = ""
+        carriedText = ""
+        hasVoiceThisTurn = false
+        speculative?.task.cancel(); speculative = nil
         hasSpokenThisTurn = false
         print("[VoiceCommand] Stopped listening")
     }
@@ -439,9 +471,14 @@ final class VoiceCommandService: ObservableObject {
 
         state = .conversationMode
         hasSpokenThisTurn = false
+        hasVoiceThisTurn = false
         currentTranscription = ""
+        carriedText = ""
+        speculative?.task.cancel(); speculative = nil
+        // Nova's last word still rings in the room: don't take that for the user.
+        echoGuardUntil = Date().addingTimeInterval(0.5)
 
-        // Start conversation timeout (exits if no speech for 4 seconds)
+        // Start conversation timeout (exits if nobody speaks for a few seconds)
         startConversationTimeout()
 
         print("[VoiceCommand] Entered conversation mode")
@@ -522,6 +559,9 @@ final class VoiceCommandService: ObservableObject {
             Task { @MainActor in
                 guard let self, generation == self.recognitionGeneration else { return }  // zombie task
                 self.handleRecognitionResult(result: result, error: error)
+                // The handler may have restarted the recognizer itself (carried-over final): then this
+                // task is already replaced and must not schedule yet another restart.
+                guard generation == self.recognitionGeneration else { return }
                 self.restartIfRecognizerEnded(result: result, error: error)
             }
         }
@@ -541,6 +581,9 @@ final class VoiceCommandService: ObservableObject {
         conversationTimeoutTimer?.invalidate()
         conversationTimeoutTimer = nil
         hasSpokenThisTurn = false
+        hasVoiceThisTurn = false
+        carriedText = ""
+        speculative?.task.cancel(); speculative = nil
         // Don't trust the recognizer to still be alive here: if it emitted its final result while
         // we were still in conversationMode, no restart fired and idle would sit deaf to the wake
         // word. Relaunch unconditionally — this also clears any stale transcript buffer.
@@ -551,7 +594,7 @@ final class VoiceCommandService: ObservableObject {
     /// Start conversation timeout (auto-exit after silence)
     private func startConversationTimeout() {
         conversationTimeoutTimer?.invalidate()
-        conversationTimeoutTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: false) { [weak self] _ in
+        conversationTimeoutTimer = Timer.scheduledTimer(withTimeInterval: 7.0, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 self?.handleConversationTimeout()
             }
@@ -562,7 +605,7 @@ final class VoiceCommandService: ObservableObject {
     private func handleConversationTimeout() {
         guard state == .conversationMode else { return }
 
-        if hasSpokenThisTurn {
+        if hasSpokenThisTurn || hasVoiceThisTurn {
             // User spoke, wait for them to finish (silence timer handles this)
             print("[VoiceCommand] User is speaking, extending conversation")
         } else {
@@ -605,40 +648,44 @@ final class VoiceCommandService: ObservableObject {
             if let match = wakeMatch(in: transcription) {
                 handleWakeWordDetected(carried: match.rest)
                 if result.isFinal {
-                    if !match.rest.isEmpty {
-                        handleCommandComplete(match.rest)
-                    } else {
-                        restartRecognition()   // this task just ended; keep capturing the question
-                    }
+                    // Apple's run ended (pause). The question may go on: carry the text, keep listening.
+                    carriedText = match.rest
+                    restartRecognition()
                 }
             }
 
         case .listening, .conversationMode:
-            // Strip a leading wake word ("Hey Nova, ..."), keep the rest of the sentence.
-            let command = WakeWordLogic.strippingWakeWord(
-                transcription, extraPhrases: legacyWakePhrases)
-            currentTranscription = command
+            // Strip a leading wake word ("Hey Nova, ...") only at the start of the turn.
+            let command = carriedText.isEmpty
+                ? WakeWordLogic.strippingWakeWord(transcription, extraPhrases: legacyWakePhrases)
+                : transcription.trimmingCharacters(in: .whitespacesAndNewlines)
+            let previous = currentTranscription
+            currentTranscription = EndpointLogic.merge(prefix: carriedText, current: command)
 
-            // Local stop while Nova talks or thinks: no Brain round trip, no wake word needed.
+            // Local stop while Nova speaks or thinks: no Brain round trip, no wake word needed.
             if (shouldAllowInterrupt?() ?? false), WakeWordLogic.isStopCommand(transcription) {
                 fireStop()
                 return
             }
 
             // Mark that user has started speaking
-            if command.count > 3 {
+            if currentTranscription.count > 3 {
                 hasSpokenThisTurn = true
                 // Cancel conversation timeout since user is speaking
                 conversationTimeoutTimer?.invalidate()
+                if !hasVoiceThisTurn { hasVoiceThisTurn = true; startCommandTimeout(EndpointLogic.maxTurnSeconds) }
             }
 
-            // Reset silence timer on new speech
-            resetSilenceTimer()
-
-            // Check for command completion
-            if result.isFinal && !command.isEmpty {
-                handleCommandComplete(command)
+            if result.isFinal {
+                // Apple finishes a run after every longer pause or about a minute. That is NOT the end
+                // of the turn (this was the "Nova cuts me off" bug): keep the text, start a new run.
+                // Only the pause logic (EndpointLogic) ends the turn.
+                carriedText = currentTranscription
+                restartRecognition()
+                noteTranscriptChanged()
+                return
             }
+            if currentTranscription != previous { noteTranscriptChanged() }
 
         case .processing:
             // Check for wake word to interrupt TTS (e.g., "ok vision stop")
@@ -714,6 +761,9 @@ final class VoiceCommandService: ObservableObject {
         onStopCommand?()
         currentTranscription = ""
         hasSpokenThisTurn = false
+        hasVoiceThisTurn = false
+        carriedText = ""
+        speculative?.task.cancel(); speculative = nil
         vadCommitPending = false
         silenceTimer?.invalidate(); silenceTimer = nil
         state = isWakeWordEnabled ? .idle : .listening
@@ -771,88 +821,108 @@ final class VoiceCommandService: ObservableObject {
 
         // Transition to listening; keep the audio since "Hey Nova" for Brain-Whisper.
         state = .listening
+        carriedText = ""
         currentTranscription = carried
         hasSpokenThisTurn = carried.count > 3
+        hasVoiceThisTurn = hasSpokenThisTurn
+        speechEpoch += 1
+        speculative?.task.cancel(); speculative = nil
         recorder.markTurnStart(preroll: 2.5)
 
-        // Start command timeout
-        startCommandTimeout()
+        // 10 s for the first word, 60 s once the user is talking.
+        startCommandTimeout(hasSpokenThisTurn ? EndpointLogic.maxTurnSeconds : EndpointLogic.noSpeechSeconds)
 
         if hasSpokenThisTurn {
             conversationTimeoutTimer?.invalidate()
-            if speechDetector.isAvailable {
-                // The user may have finished the sentence before the partial result arrived.
-                if !vadSpeaking { handleSpeechEnded(grace: Constants.Voice.vadCommitGrace + 0.4) }
-            } else {
-                resetSilenceTimer()
-            }
+            // The user may have finished the sentence before the partial result arrived.
+            noteTranscriptChanged()
+            if speechDetector.isAvailable, !vadSpeaking { handleSpeechEnded(extraDelay: 0.3) }
         }
 
         onWakeWordDetected?()
+    }
+
+    /// Brain-Whisper is the default recognizer; Apple's text is only the live display and the fallback
+    /// for when the Brain can't be reached. (Old setting "speechEngine" == "apple" still opts out.)
+    private var isBrainTranscriptionOn: Bool {
+        UserDefaults.standard.string(forKey: "speechEngine") != "apple"
+            && NovaAPI(settings: SettingsManager.shared.settings) != nil
     }
 
     /// Handle command complete
     private func handleCommandComplete(_ text: String) {
         // Remove wake word from beginning
         let command = WakeWordLogic.strippingWakeWord(text, extraPhrases: legacyWakePhrases)
-        let engineIsBrain = UserDefaults.standard.string(forKey: "speechEngine") == "brain"
-
-        // Brain-Whisper: chosen in settings, or automatic when Apple's result is (nearly) empty.
-        if (engineIsBrain || command.count < 3), recorder.liveSeconds >= 0.7, NovaAPI(settings: SettingsManager.shared.settings) != nil {
-            transcribeWithBrain(apple: command, fromIdleSilence: false)
+        if isBrainTranscriptionOn, recorder.liveSeconds >= 0.5 {
+            transcribeWithBrain(apple: command)
             return
         }
-
         finishCommand(command, restart: true)
     }
 
-    /// Send the turn's audio to the Brain (`/nova/api/transcribe`). With `fromIdleSilence` Apple heard
-    /// nothing, so the state is left untouched unless Whisper returns text. Falls back to Apple's text.
-    private func transcribeWithBrain(apple: String, fromIdleSilence: Bool) {
-        guard !brainBusy, let api = NovaAPI(settings: SettingsManager.shared.settings) else {
-            if !fromIdleSilence { finishCommand(apple, restart: true) }
-            return
-        }
-        let before = state
+    /// Upload one WAV of the turn so far to the Brain (`POST /nova/api/transcribe`) and judge the answer.
+    private func makeBrainTask() -> Task<EndpointLogic.Verdict, Never>? {
+        guard let api = NovaAPI(settings: SettingsManager.shared.settings) else { return nil }
         let wav = recorder.wavData()
-        guard wav.count > 44 else {
-            if !fromIdleSilence { finishCommand(apple, restart: true) }
-            return
-        }
-        brainBusy = true
+        guard wav.count > 44 + 3_200 else { return nil }   // under 0.1 s of audio
         let language = WakeWordLogic.whisperLanguage(UserDefaults.standard.string(forKey: "speechLocale") ?? "de-DE")
         let hint = WakeWordLogic.contextualStrings(
             wakeWord: wakeWord, memoryWords: UserDefaults.standard.stringArray(forKey: "novaContextWords") ?? [])
             .joined(separator: ", ")
-
-        if !fromIdleSilence {
-            // Committed: hold the turn and clear Apple's buffer so the stale words can't re-trigger.
-            state = .processing
-            silenceTimer?.invalidate()
-            commandTimeoutTimer?.invalidate()
-            vadCommitPending = false
-            currentTranscription = ""
-            restartRecognition()
+        NovaTimeline.shared.mark("upload_start")
+        return Task {
+            let r = await api.transcribe(wav: wav, language: language, hint: hint)
+            NovaTimeline.shared.mark("text_vom_brain")
+            return EndpointLogic.verdict(text: r?.text, noSpeech: r?.noSpeech ?? false,
+                                         confidence: r?.confidence, failed: r == nil)
         }
+    }
+
+    /// Commit the turn through Brain-Whisper. Text empty or "no speech" = stay silent (no
+    /// "nicht verstanden"); Brain unreachable = Apple's text.
+    private func transcribeWithBrain(apple: String) {
+        let useSpeculative = speculative?.epoch == speechEpoch
+        guard let task = (useSpeculative ? speculative?.task : nil) ?? makeBrainTask() else {
+            finishCommand(apple, restart: true)
+            return
+        }
+        speculative = nil
+        let wasConversation = state == .conversationMode
+        // Committed: hold the turn and clear Apple's buffer so the stale words can't re-trigger.
+        state = .processing
+        silenceTimer?.invalidate()
+        commandTimeoutTimer?.invalidate()
+        vadCommitPending = false
+        currentTranscription = ""
+        carriedText = ""
+        hasVoiceThisTurn = false
+        NovaTimeline.shared.mark("abgeschickt")
+        restartRecognition()
 
         Task { @MainActor [weak self] in
-            let heard = await api.transcribe(wav: wav, language: language, hint: hint)
+            let verdict = await task.value
             guard let self else { return }
-            self.brainBusy = false
-            let text = WakeWordLogic.strippingWakeWord(heard ?? "", extraPhrases: self.legacyWakePhrases)
-            if fromIdleSilence {
-                guard self.state == before, text.count >= 2 else {
-                    self.recorder.markTurnStart(preroll: 0)
-                    return
-                }
-                print("[VoiceCommand] Brain-Whisper filled in for Apple: '\(text)'")
-                MetricsCollector.shared.count("brain_transcribe_fallback")
-                self.finishCommand(text, restart: true)
-            } else {
-                // A stop phrase (or anything else) may have left .processing meanwhile: drop it then.
-                guard self.state == .processing else { return }
+            // A stop phrase (or anything else) may have left .processing meanwhile: drop it then.
+            guard self.state == .processing else { return }
+            switch verdict {
+            case .use(let heard):
+                let text = WakeWordLogic.strippingWakeWord(heard, extraPhrases: self.legacyWakePhrases)
                 MetricsCollector.shared.count("brain_transcribe")
                 self.finishCommand(text.isEmpty ? apple : text, restart: false)
+            case .fallback:
+                print("[VoiceCommand] Brain nicht erreichbar, nehme Apples Text: '\(apple)'")
+                MetricsCollector.shared.count("brain_transcribe_fallback")
+                self.finishCommand(apple, restart: false)
+            case .silent:
+                // Nichts Verständliches gehört (Rauschen, Echo, Husten): still bleiben.
+                print("[VoiceCommand] Brain hörte keine Sprache, bleibe still")
+                MetricsCollector.shared.count("brain_no_speech")
+                if wasConversation || !self.isWakeWordEnabled {
+                    self.enterConversationMode()
+                } else {
+                    self.state = .idle
+                    self.onConversationTimeout?()
+                }
             }
         }
     }
@@ -872,6 +942,10 @@ final class VoiceCommandService: ObservableObject {
         commandTimeoutTimer?.invalidate()
         // Turn is committed; a late VAD speech-end must not fire a second commit.
         vadCommitPending = false
+        carriedText = ""
+        hasVoiceThisTurn = false
+        speculative?.task.cancel(); speculative = nil
+        NovaTimeline.shared.mark("befehl_an_ki")
 
         // Clear transcription to prevent re-sending the same command
         currentTranscription = ""
@@ -899,43 +973,49 @@ final class VoiceCommandService: ObservableObject {
 
     // MARK: - Timers
 
-    /// Reset the transcript-timing silence timer — the FALLBACK end-of-turn path.
-    ///
-    /// When VAD is available the turn is committed from `onSpeechEnd` instead, and this does
-    /// nothing: re-arming here on every partial result would fight the VAD commit, and the long
-    /// timeout would silently win whenever a partial happened to land during the grace window.
-    ///
-    /// Without VAD we keep the historical behaviour. The timeout stays deliberately long because
-    /// this signal measures "no new transcript for N seconds", NOT silence — SFSpeechRecognizer
-    /// emits partials in bursts with ~1s gaps mid-sentence, so anything short cuts the user off.
+    /// The transcript changed. With a pending VAD pause this is Apple catching up with audio that was
+    /// already said: wait the full pause again from now. Otherwise (no VAD, or VAD lost) arm the
+    /// transcript-only fallback timer, which waits longer because partials arrive in bursts.
+    private func noteTranscriptChanged() {
+        if vadCommitPending {
+            scheduleCommit(after: EndpointLogic.delayAfterVADEnd(for: currentTranscription))
+        } else if !vadSpeaking {
+            resetSilenceTimer()
+        }
+    }
+
+    /// Fallback end-of-turn: no new transcript for `delayAfterLastPartial` and the VAD hears no voice.
     private func resetSilenceTimer() {
-        guard !speechDetector.isAvailable else { return }
+        guard !vadSpeaking else { return }
         silenceTimer?.invalidate()
-        silenceTimer = Timer.scheduledTimer(withTimeInterval: Constants.Voice.silenceTimeout, repeats: false) { [weak self] _ in
+        let delay = EndpointLogic.delayAfterLastPartial(for: currentTranscription)
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
-                self?.handleSilenceTimeout()
+                guard let self, !self.vadSpeaking else { return }
+                self.handleSilenceTimeout()
             }
         }
     }
 
-    /// Handle silence timeout
+    /// The pause was long enough: commit the turn.
     private func handleSilenceTimeout() {
         guard state == .listening || state == .conversationMode else { return }
 
         // Covers the no-VAD fallback path; idempotent, so it's a no-op when VAD already marked it.
         MetricsCollector.shared.markSpeechEnd()
+        NovaTimeline.shared.begin("ende_sprache", onlyIfIdle: true)   // no-VAD path
 
-        if !currentTranscription.isEmpty {
+        if !currentTranscription.isEmpty || hasVoiceThisTurn {
             handleCommandComplete(currentTranscription)
         } else if state == .conversationMode {
             exitConversationMode()
         }
     }
 
-    /// Start command timeout
-    private func startCommandTimeout() {
+    /// Start command timeout: 10 s for a first word, then up to a minute for a long story.
+    private func startCommandTimeout(_ seconds: TimeInterval = EndpointLogic.noSpeechSeconds) {
         commandTimeoutTimer?.invalidate()
-        commandTimeoutTimer = Timer.scheduledTimer(withTimeInterval: Constants.Voice.commandTimeout, repeats: false) { [weak self] _ in
+        commandTimeoutTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 self?.handleCommandTimeout()
             }
@@ -944,15 +1024,16 @@ final class VoiceCommandService: ObservableObject {
 
     /// Handle command timeout
     private func handleCommandTimeout() {
-        guard state == .listening else { return }
+        guard state == .listening || state == .conversationMode else { return }
 
         print("[VoiceCommand] Command timeout")
 
-        if !currentTranscription.isEmpty {
+        if !currentTranscription.isEmpty || hasVoiceThisTurn {
             handleCommandComplete(currentTranscription)
-        } else {
+        } else if state == .listening {
             state = .idle
             currentTranscription = ""
+            carriedText = ""
         }
     }
 
@@ -1147,7 +1228,7 @@ enum WakeWordLogic {
 
 // MARK: - Utterance recorder (for Brain-Whisper)
 
-/// Keeps the last 30 s of mic audio as 16 kHz mono Int16, so a turn can be sent to the Brain's
+/// Keeps the last 75 s of mic audio as 16 kHz mono Int16, so a turn can be sent to the Brain's
 /// Whisper. `feed` runs on the Core Audio render thread: everything is behind one lock.
 final class UtteranceRecorder: @unchecked Sendable {
     private let lock = NSLock()
@@ -1156,7 +1237,7 @@ final class UtteranceRecorder: @unchecked Sendable {
     private var liveStart = 0      // first sample after the turn began (no pre-roll)
     private var converter: AVAudioConverter?
     private var converterInput: AVAudioFormat?
-    private let maxSamples = 16_000 * 30
+    private let maxSamples = 16_000 * 75   // a 60 s story plus pre-roll
     private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)
 
     /// Seconds recorded since the turn began, without the pre-roll.
