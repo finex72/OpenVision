@@ -28,6 +28,7 @@ struct NovaDevicesView: View {
     @EnvironmentObject var settingsManager: SettingsManager
     @EnvironmentObject var glassesManager: GlassesManager
     @AppStorage("speechLocale") private var speechLocale = "de-DE"
+    @AppStorage(MusicTool.shortcutKey) private var musicShortcut = ""
 
     let openSheet: (NovaSheet) -> Void
 
@@ -48,6 +49,7 @@ struct NovaDevicesView: View {
             remoteCard(id: "laptop", title: "Laptop", icon: "laptopcomputer", glow: .rose, from: .bottomLeading,
                        detail: "Läuft auf dem Rechner, auf dem dein Gehirn läuft.", controls: Self.laptopButtons)
             languageCard
+            musicCard
             mitschnittCard
             moreCard
         }
@@ -197,6 +199,21 @@ struct NovaDevicesView: View {
                 Spacer(minLength: 0)
             }
             .padding(.top, 10)
+        }
+    }
+
+    // MARK: Musik
+
+    private var musicCard: some View {
+        NovaGlowCard(padding: 18) {
+            NovaSettingRow(icon: "music.note", title: "Musik",
+                           detail: "„Spiele Wonderful Dream auf Spotify“. Ohne Kurzbefehl öffnet Nova die Suche in Spotify, du tippst einmal auf den Treffer.") { EmptyView() }
+            NovaField(placeholder: "Kurzbefehl (optional), z. B. NovaMusik", text: $musicShortcut)
+                .padding(.top, 10)
+            Text("Der Kurzbefehl bekommt den Titel als Text und kann die Wiedergabe selbst starten.")
+                .font(.system(size: 13))
+                .foregroundColor(NovaInk.text2)
+                .padding(.top, 8)
         }
     }
 
