@@ -1,9 +1,10 @@
 // Nova - MusicTool.swift
-// Musik abspielen: "Spiele Wonderful Dream auf Spotify".
-// Weg 1: Ist unter Geräte ein Kurzbefehl eingetragen, läuft er mit dem Suchtext als Eingabe
-//        (shortcuts://run-shortcut), damit er die Wiedergabe selbst starten kann.
-// Weg 2: Sonst öffnet die App die Suche in Spotify (spotify:search:…) oder Apple Music. iOS erlaubt keinen
-//        Autoplay über ein URL-Schema, der Treffer muss einmal angetippt werden.
+// Musik: "Spiele Wonderful Dream", "Pause", "lauter", "Musik aus".
+// Weg 1: Das Gehirn liefert einen abspielbaren Audio-Link (GET /nova/api/music/url), die App spielt ihn
+//        selbst (MusicPlayer, läuft im Hintergrund, über die Brille).
+// Weg 2 (nur wenn das Gehirn keine Musik liefern kann): Kurzbefehl aus den Einstellungen, danach die
+//        Spotify-Suche. iOS spielt dort nichts von selbst; die Antwort sagt das ehrlich.
+// Rückgabe an das Gehirn ist immer ein kurzer deutscher Satz, nie Rohtext.
 
 import Foundation
 import UIKit
@@ -12,27 +13,47 @@ struct MusicTool: NativeTool {
     static let shortcutKey = "musicShortcut"
 
     let name = "play_music"
-    let description = "Play music on the phone, e.g. 'Wonderful Dream'. service is spotify (default) or apple_music."
+    let description = "Play or control music on the phone. action: play (default, needs query), pause, resume, stop, louder, quieter. query: song, artist or playlist, e.g. 'Wonderful Dream'. Returns one short German sentence to say to the user."
     let parametersSchema: [String: Any] = [
         "type": "object",
         "properties": [
-            "query": ["type": "string", "description": "Song, artist or playlist to play"],
-            "service": ["type": "string", "description": "spotify (default) or apple_music"]
+            "query": ["type": "string", "description": "Song, artist or playlist to play (only for action play)"],
+            "action": ["type": "string", "description": "play (default), pause, resume, stop, louder or quieter"],
+            "service": ["type": "string", "description": "Optional: spotify or apple_music (only used if the Brain finds no audio)"]
         ],
-        "required": ["query"]
+        "required": []
     ]
 
     func execute(args: [String: Any]) async throws -> String {
         let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let action = MusicLogic.action(from: args["action"] as? String, hasQuery: !query.isEmpty)
+        if action != .play { return await MainActor.run { MusicPlayer.shared.control(action) } }
         guard !query.isEmpty else { return "Was soll ich spielen?" }
-        let service = (args["service"] as? String ?? "spotify").lowercased()
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#?"))) ?? query
 
-        let shortcut = (UserDefaults.standard.string(forKey: Self.shortcutKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let api = await MainActor.run(body: { NovaAPI(settings: SettingsManager.shared.settings) }) {
+            switch await api.musicLookup(query: query) {
+            case .found(let track):
+                if await MusicPlayer.shared.play(track, api: api) { return MusicLogic.nowPlaying(track) }
+                return "Das Stück ließ sich nicht abspielen."
+            case .notFound:
+                return MusicLogic.notFound
+            case .unavailable:
+                break   // weiter mit dem Notnagel
+            }
+        }
+        return await Self.fallback(query: query, service: (args["service"] as? String ?? "spotify").lowercased())
+    }
+
+    /// Notnagel: Kurzbefehl, sonst Suche in Spotify/Apple Music. Ehrlich: Abspielen muss der Nutzer antippen.
+    private static func fallback(query: String, service: String) async -> String {
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#?"))
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: allowed) ?? query
+
+        let shortcut = (UserDefaults.standard.string(forKey: shortcutKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !shortcut.isEmpty {
-            let name = shortcut.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+#?"))) ?? shortcut
-            if let url = URL(string: "shortcuts://run-shortcut?name=\(name)&input=text&text=\(encoded)"), await Self.open(url) {
-                return "Ich starte deinen Kurzbefehl \(shortcut) mit \(query)."
+            let name = shortcut.addingPercentEncoding(withAllowedCharacters: allowed) ?? shortcut
+            if let url = URL(string: "shortcuts://run-shortcut?name=\(name)&input=text&text=\(encoded)"), await open(url) {
+                return "Das Gehirn liefert gerade keine Musik, ich starte deinen Kurzbefehl \(shortcut)."
             }
         }
 
@@ -41,11 +62,11 @@ struct MusicTool: NativeTool {
         let web = isApple ? "https://music.apple.com/search?term=\(encoded)" : "https://open.spotify.com/search/\(encoded)"
         let label = isApple ? "Apple Music" : "Spotify"
         for candidate in [native, web] {
-            if let url = URL(string: candidate), await Self.open(url) {
-                return "Ich habe \(label) mit der Suche nach \(query) geöffnet. Tippe auf den Treffer, dann spielt es."
+            if let url = URL(string: candidate), await open(url) {
+                return "Das Gehirn liefert gerade keine Musik. Ich habe \(label) mit der Suche geöffnet, tippe dort auf den Treffer."
             }
         }
-        return "\(label) ließ sich nicht öffnen. Ist die App installiert?"
+        return "Musik geht gerade nicht."
     }
 
     @MainActor
