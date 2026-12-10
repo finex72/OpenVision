@@ -12,6 +12,7 @@ struct NovaVoiceHost: View {
     @ObservedObject private var kokoroTTS = KokoroTTSService.shared
     @ObservedObject private var grokTTS = CloudTTSService.grok
     @ObservedObject private var openAITTS = CloudTTSService.openAI
+    @ObservedObject private var brainTTS = CloudTTSService.brain
 
     var body: some View {
         Color.clear
@@ -31,6 +32,9 @@ struct NovaVoiceHost: View {
                 viewModel.neuralSpeakingChanged(speaking)
             }
             .onChange(of: openAITTS.isSpeaking) { _, speaking in
+                viewModel.neuralSpeakingChanged(speaking)
+            }
+            .onChange(of: brainTTS.isSpeaking) { _, speaking in
                 viewModel.neuralSpeakingChanged(speaking)
             }
             .onChange(of: viewModel.agentState) { newState in
