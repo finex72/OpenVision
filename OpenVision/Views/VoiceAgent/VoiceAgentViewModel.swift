@@ -957,10 +957,10 @@ final class VoiceAgentViewModel: ObservableObject {
         let stopSingleWords: Set<String> = ["stop", "quiet", "silence", "enough", "stopp", "abbrechen"]
         let stopPhrases = ["be quiet", "shut up", "ok stop", "okay stop", "stop talking", "stop it",
                            "sei still", "sei ruhig", "das reicht", "ruhe jetzt"]
-        let isStopCommand = (!commandWords.isDisjoint(with: stopSingleWords)
+        let englishStop = (!commandWords.isDisjoint(with: stopSingleWords)
                              || stopPhrases.contains { lowerCommand.contains($0) })
                              && !lowerCommand.contains("video") && !lowerCommand.contains("stream")
-                             || WakeWordLogic.isStopCommand(command)   // "Halt", "Ruhe", "Nova stopp" — local
+        let isStopCommand = englishStop || WakeWordLogic.isStopCommand(command)   // "Halt", "Ruhe", "Nova stopp" — local
 
         if isStopCommand {
             // In live video mode, "stop" means SHUT UP, not "tear down my camera session" —

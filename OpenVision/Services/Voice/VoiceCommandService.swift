@@ -500,7 +500,7 @@ final class VoiceCommandService: ObservableObject {
         // Reinstall may follow a route change (phone mic <-> glasses HFP), so the detector's
         // cached converter is built for the OLD format and would emit garbage — drop it.
         speechDetector.reset()
-        recorder.resetConverter()
+        self.recorder.resetConverter()
         let detector = speechDetector
         let recorder = self.recorder
         if let reason = OVCatchException({
