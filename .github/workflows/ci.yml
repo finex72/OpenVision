@@ -50,4 +50,4 @@ jobs:
 
       - name: Fehlerzeilen bei Misserfolg
         if: failure()
-        run: grep -E "error:" build.log | head -60
+        run: grep -E "error:" build.log | sort -u | head -30 | cut -c1-400 | sed 's/^/::error::/'
