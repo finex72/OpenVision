@@ -13,6 +13,8 @@ import Foundation
 enum BrainVoice {
     /// UserDefaults-Schlüssel der Einstellung "Stimme": "brain" (Standard) oder "system".
     nonisolated static let selectionKey = "novaVoice"
+    /// Standardstimme (Entscheidung von N): "schnell" = de_DE-thorsten_emotional-medium.
+    nonisolated static let defaultVoice = "schnell"
     /// Optional: Stimmenname, den das Gehirn kennt (GET /nova/api/tts/voices). Leer = Standard des Gehirns.
     nonisolated static let voiceKey = "novaBrainVoiceName"
     /// Mehr als 1,2 s für einen Satz: Systemstimme springt ein.
@@ -46,9 +48,11 @@ extension NovaAPI {
         req.httpMethod = "POST"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        var body: [String: Any] = ["text": text]
-        if !voice.isEmpty { body["voice"] = voice }
-        if let speed { body["speed"] = speed }
+        // Brain-Grenzen: text höchstens 800 Zeichen, speed 0,7 bis 1,5, format wav|mp3.
+        var body: [String: Any] = ["text": String(text.prefix(800)),
+                                   "voice": voice.isEmpty ? BrainVoice.defaultVoice : voice,
+                                   "format": "mp3"]
+        if let speed { body["speed"] = min(1.5, max(0.7, speed)) }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         return try await URLSession.shared.data(for: req)
     }
@@ -77,7 +81,10 @@ extension CloudVoiceProvider {
     static let brain = CloudVoiceProvider(
         name: "BrainTTS",
         isReady: { BrainVoice.isAvailable },
-        selectedVoice: { UserDefaults.standard.string(forKey: BrainVoice.voiceKey) ?? "" },
+        selectedVoice: {
+            let v = UserDefaults.standard.string(forKey: BrainVoice.voiceKey) ?? ""
+            return v.isEmpty ? BrainVoice.defaultVoice : v
+        },
         synthesize: { text, voice in
             guard let api = NovaAPI(settings: SettingsManager.shared.settings) else { throw URLError(.userAuthenticationRequired) }
             let result = try await api.ttsClip(text: text, voice: voice)
