@@ -1,5 +1,5 @@
 // Nova - NovaAIView.swift
-// KI: aktives Modell, Antwortstil, die eingerichteten Anbieter mit Verbrauch und Pausen.
+// KI: aktives Modell, die eingerichteten Anbieter mit Verbrauch und Pausen.
 // Nur Echtes: Anbieter erscheinen nur, wenn das Gehirn sie eingerichtet hat.
 
 import SwiftUI
@@ -7,12 +7,6 @@ import SwiftUI
 struct NovaAIView: View {
     @EnvironmentObject var store: NovaStore
     let openSheet: (NovaSheet) -> Void
-
-    private let lengths: [(String, String, String)] = [
-        ("kurz", "Kurz", "Ein bis zwei Sätze."),
-        ("normal", "Normal", "So viel wie nötig, so wenig wie möglich."),
-        ("ausführlich", "Ausführlich", "Mit Hintergrund und Beispielen.")
-    ]
 
     /// Eingerichtet: bereit oder gerade pausiert (Limit erreicht).
     private var configured: [NovaProvider] {
@@ -33,7 +27,6 @@ struct NovaAIView: View {
                 }
             }
             activeCard
-            styleCard
             NovaSectionLabel(text: "Anbieter", action: "Aktualisieren") { Task { await store.loadAI() } }
             providersCard
             lockCard
@@ -64,25 +57,6 @@ struct NovaAIView: View {
                 .font(.system(size: 14))
                 .foregroundColor(NovaInk.text.opacity(0.66))
                 .padding(.top, 4)
-        }
-    }
-
-    // MARK: Antwortstil
-
-    private var styleCard: some View {
-        NovaGlowCard(padding: 18) {
-            NovaSettingRow(icon: "text.alignleft", title: "Antwortstil",
-                           detail: lengths.first(where: { $0.0 == store.answerLength })?.2) { EmptyView() }
-            HStack(spacing: 8) {
-                ForEach(0..<lengths.count, id: \.self) { i in
-                    let l = lengths[i]
-                    NovaChip(text: l.1, selected: store.answerLength == l.0) {
-                        Task { await store.setAnswerLength(l.0) }
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 10)
         }
     }
 

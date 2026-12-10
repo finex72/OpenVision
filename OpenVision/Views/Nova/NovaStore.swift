@@ -109,7 +109,6 @@ final class NovaStore: ObservableObject {
     @Published var facts: [NovaFact] = []          // neueste zuerst
     @Published var groups: [NovaGroup] = []
 
-    @Published var answerLength = "normal"
     @Published var visionMemory = false
     @Published var defaultProvider: String?
     @Published var defaultModel: String?
@@ -188,7 +187,6 @@ final class NovaStore: ObservableObject {
     func loadAI() async {
         guard let api else { return }
         if let s = try? await api.call("GET", "/settings") {
-            answerLength = s["answer_length"] as? String ?? answerLength
             visionMemory = (s["vision_memory"] as? [String: Any])?["on"] as? Bool ?? visionMemory
             modelOrder = s["model_order"] as? [String] ?? []
             let d = s["default_model"] as? [String: Any]
@@ -252,13 +250,6 @@ final class NovaStore: ObservableObject {
             mode = old
             problem = "Modus konnte nicht gewechselt werden."
         }
-    }
-
-    func setAnswerLength(_ v: String) async {
-        let old = answerLength
-        answerLength = v
-        do { _ = try await api?.call("PUT", "/settings", body: ["answer_length": v]) }
-        catch { answerLength = old }
     }
 
     func setVisionMemory(_ on: Bool) async {
