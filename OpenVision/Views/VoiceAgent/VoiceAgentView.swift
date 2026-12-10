@@ -14,7 +14,7 @@ struct VoiceAgentView: View {
 
     // MARK: - ViewModel
 
-    @StateObject private var viewModel = VoiceAgentViewModel()
+    @StateObject private var viewModel = VoiceAgentViewModel.shared
 
     // MARK: - Observed services
     // Only the services whose @Published state the body reacts to directly. They are the same
