@@ -134,6 +134,12 @@ struct NovaRootView: View {
             if let e = NovaHapticLogic.event(from: old, to: new) { NovaHaptics.play(e) }
         }
         .task(id: connectionKey) {
+            // Nova spricht das Brain über die OpenAI-kompatible Schnittstelle. Steht dort Adresse und Token, der gewählte
+            // Anbieter aber noch auf einem unkonfigurierten Standard (z. B. OpenClaw), wäre Start gesperrt: umstellen.
+            let cfg = settingsManager.settings
+            if cfg.aiBackend != .openAI, !cfg.isCurrentBackendConfigured, !cfg.openAIBaseURL.isEmpty, !cfg.openAIAPIKey.isEmpty {
+                settingsManager.settings.aiBackend = .openAI
+            }
             store.api = NovaAPI(settings: settingsManager.settings)
             JobsStore.shared.configure(api: store.api)
             JobsStore.shared.setActive(scenePhase == .active)
