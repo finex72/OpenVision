@@ -5,7 +5,7 @@ name: CI
 # neue Dateien nicht).
 on:
   push:
-    branches: [main]
+    branches: [main, nova-gespraech]
   workflow_dispatch:
 
 concurrency:
