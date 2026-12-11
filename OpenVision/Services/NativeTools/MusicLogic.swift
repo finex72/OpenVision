@@ -18,12 +18,17 @@ enum MusicLogic {
     /// Faktor der Musiklautstärke, solange Nova spricht oder zuhört.
     static let duckFactor: Float = 0.25
 
-    /// `{title, artist, url}` vom Gehirn (GET /nova/api/music/url?q=…) oder `{…, stream_url}` aus dem Werkzeugaufruf
-    /// play_music. Die Adresse darf relativ sein ("/nova/api/…", dann am Gehirn, mit Token). Ohne Adresse kein Treffer.
+    /// Antwort des Gehirns oder Werkzeugaufruf play_music: `stream_url`, sonst `url` (absolut, signiert), sonst
+    /// `stream_path` (relativ zur Brain-Basis, dann mit Token). Ohne Adresse kein Treffer.
     static func parseTrack(_ any: Any) -> Track? {
-        guard let d = any as? [String: Any],
-              let url = ((d["stream_url"] ?? d["url"]) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !url.isEmpty else { return nil }
+        guard let d = any as? [String: Any] else { return nil }
+        var found = ""
+        for key in ["stream_url", "url", "stream_path"] {
+            let v = (d[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !v.isEmpty { found = v; break }
+        }
+        guard !found.isEmpty else { return nil }
+        let url = found
         let title = (d["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let artist = (d["artist"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return Track(title: title, artist: artist, url: url)

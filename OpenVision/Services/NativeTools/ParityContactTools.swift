@@ -10,13 +10,14 @@ import MessageUI
 
 enum ParityContacts {
     enum Lookup {
-        case found(CNContact), denied, missing
+        case found(CNContact), many([String]), denied, missing
     }
 
     static let keys: [CNKeyDescriptor] = [
         CNContactGivenNameKey as CNKeyDescriptor, CNContactFamilyNameKey as CNKeyDescriptor, CNContactNicknameKey as CNKeyDescriptor,
         CNContactPhoneNumbersKey as CNKeyDescriptor, CNContactEmailAddressesKey as CNKeyDescriptor,
-        CNContactPostalAddressesKey as CNKeyDescriptor, CNContactBirthdayKey as CNKeyDescriptor
+        CNContactPostalAddressesKey as CNKeyDescriptor, CNContactBirthdayKey as CNKeyDescriptor,
+        CNContactRelationsKey as CNKeyDescriptor
     ]
 
     static func display(_ c: CNContact, fallback: String) -> String {
@@ -24,22 +25,24 @@ enum ParityContacts {
         return n.isEmpty ? fallback : n
     }
 
-    /// Kontakt per Name oder Spitzname ("Mama" steht oft als Spitzname).
-    static func find(_ query: String) async -> Lookup {
+    /// Kontakt per Name, Teilname, Spitzname oder Beziehung (Groß/Klein egal). Mehrere verschiedene Treffer: .many(Namen).
+    /// preferPhone: Karten ohne Nummer fallen weg, wenn andere Treffer eine haben (Anrufen, Nachricht).
+    static func find(_ query: String, preferPhone: Bool = false) async -> Lookup {
         let store = CNContactStore()
         do {
             guard try await store.requestAccess(for: .contacts) else { return .denied }
-            var matches = try store.unifiedContacts(matching: CNContact.predicateForContacts(matchingName: query), keysToFetch: keys)
-            if matches.isEmpty {
-                let wanted = query.lowercased()
-                var found: [CNContact] = []
-                try store.enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { c, _ in
-                    if c.nickname.lowercased() == wanted { found.append(c) }
-                }
-                matches = found
+            var all: [CNContact] = []
+            try store.enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { c, _ in all.append(c) }
+            let cands = all.map { c in
+                ContactCandidate(given: c.givenName, family: c.familyName, nickname: c.nickname,
+                                 relationLabels: c.contactRelations.compactMap { $0.label }.map { CNLabeledValue<NSString>.localizedString(forLabel: $0) })
             }
-            if let first = matches.first { return .found(first) }
-            return .missing
+            var hits = ContactLogic.match(cands, query: query).map { all[$0] }
+            if preferPhone, hits.contains(where: { !$0.phoneNumbers.isEmpty }) { hits = hits.filter { !$0.phoneNumbers.isEmpty } }
+            guard let first = hits.first else { return .missing }
+            var names: [String] = []
+            for c in hits where !names.contains(display(c, fallback: query)) { names.append(display(c, fallback: query)) }
+            return names.count > 1 ? .many(names) : .found(first)
         } catch {
             return .denied
         }
@@ -57,7 +60,8 @@ enum ParityContacts {
     static func resolve(_ who: String) async -> (name: String, number: String, error: String?) {
         let direct = CallTool.dialable(who)
         if !direct.isEmpty { return (who, direct, nil) }
-        switch await find(who) {
+        switch await find(who, preferPhone: true) {
+        case .many(let names): return (who, "", DeviceLogic.multiple(names))
         case .found(let c):
             guard let n = number(of: c) else { return (display(c, fallback: who), "", "\(display(c, fallback: who)) hat keine Telefonnummer.") }
             return (display(c, fallback: who), n, nil)
@@ -97,6 +101,7 @@ struct ParityContactInfoTool: NativeTool {
         let field = (args["field"] as? String ?? "birthday").lowercased()
         switch await ParityContacts.find(who) {
         case .denied: return ParityContacts.denied
+        case .many(let names): return DeviceLogic.multiple(names)
         case .missing: return "Ich habe \(who) nicht in deinen Kontakten gefunden."
         case .found(let c):
             let name = ParityContacts.display(c, fallback: who)

@@ -19,6 +19,12 @@ struct MusicTool: NativeTool {
         "properties": [
             "query": ["type": "string", "description": "Song, artist or playlist to play (only for action play)"],
             "stream_url": ["type": "string", "description": "Ready audio link from the Brain (relative like /nova/api/... or absolute); played directly, no search"],
+            "url": ["type": "string", "description": "Absolute Brain stream link (signed), played directly"],
+            "stream_path": ["type": "string", "description": "Brain stream path relative to the Brain base URL"],
+            "device": ["type": "string", "description": "phone (informational)"],
+            "explicit": ["type": "boolean", "description": "The user said 'on the phone' (informational)"],
+            "duration": ["type": "number", "description": "Track length in seconds (informational)"],
+            "also": ["type": "string", "description": "Text the Brain appends itself (informational)"],
             "title": ["type": "string", "description": "Title belonging to stream_url (optional)"],
             "artist": ["type": "string", "description": "Artist belonging to stream_url (optional)"],
             "action": ["type": "string", "description": "play (default), pause, resume, stop, louder or quieter"],

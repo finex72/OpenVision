@@ -26,4 +26,18 @@ final class NotificationForegroundPresenter: NSObject, UNUserNotificationCenterD
         }
         completionHandler([.banner, .sound, .list])
     }
+
+    /// Tippt der Nutzer einen Weckruf an, sind die restlichen Wiederholungen überflüssig.
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let request = response.notification.request
+        if request.identifier.hasPrefix("alarm-wake-") {
+            let group = request.content.threadIdentifier
+            center.getPendingNotificationRequests { pending in
+                center.removePendingNotificationRequests(withIdentifiers: pending.filter { $0.content.threadIdentifier == group }.map(\.identifier))
+            }
+        }
+        completionHandler()
+    }
 }

@@ -85,8 +85,10 @@ struct ParityAlarmTool: NativeTool {
         guard action == "set" else { return "Wecker verwalten kann ich erst ab iOS 26." }
         var a = args
         a["title"] = "Wecker"
+        a["alarm"] = true   // Ersatzpfad in ReminderTool: wiederholter Weckruf statt stiller Erinnerung
+        a["loud"] = true
         let r = try await ReminderTool().execute(args: a)
-        return "Einen echten Wecker kann ich auf diesem iOS nicht stellen, ich habe eine Erinnerung angelegt. \(r)"
+        return "Einen echten Wecker kann ich auf diesem iOS nicht stellen. \(r)"
     }
 }
 
