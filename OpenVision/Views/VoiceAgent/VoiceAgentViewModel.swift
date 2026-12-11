@@ -142,7 +142,17 @@ final class VoiceAgentViewModel: ObservableObject {
 
     // MARK: - Observed state changes (forwarded from the view's onChange hooks)
 
+    /// Musik vom Gehirn leiser, solange Nova spricht oder zuhört (Sprechen, Folgefenster, Äußerung).
+    private func updateMusicDuck() {
+        let talking = ttsService.isSpeaking || NeuralSpeech.isAnySpeaking
+        let vs = voiceCommandService.state
+        // Ohne Weckwort ist .listening der Dauerzustand: dann nur beim Sprechen/Verarbeiten leiser.
+        let engaged = vs == .processing || vs == .conversationMode || (vs == .listening && voiceCommandService.isWakeWordEnabled)
+        MusicPlayer.shared.duck(talking || engaged)
+    }
+
     func ttsSpeakingChanged(_ isSpeaking: Bool) {
+        defer { updateMusicDuck() }
         if isSpeaking {
             agentState = .speaking
             // Pause barge-in detection while TTS is playing
@@ -158,7 +168,8 @@ final class VoiceAgentViewModel: ObservableObject {
 
             if isSessionActive {
                 agentState = .listening
-                resumeListeningAfterSpeaking()
+                // Dazwischengeredet: die Äußerung des Nutzers läuft schon, kein neues Folgefenster darüber.
+                if voiceCommandService.state != .listening { resumeListeningAfterSpeaking() }
             } else {
                 agentState = .idle
             }
@@ -170,6 +181,7 @@ final class VoiceAgentViewModel: ObservableObject {
     // conversation mode when playback finishes. (Don't stopListening — that trips the .idle
     // session-teardown observer and ends the conversation after every reply.)
     func neuralSpeakingChanged(_ speaking: Bool) {
+        defer { updateMusicDuck() }
         // Each neural engine reports separately. One finishing (say a Kokoro preview, or an ambient
         // line) mustn't end the turn while another is still speaking a reply.
         if !speaking && NeuralSpeech.isAnySpeaking { return }
@@ -186,7 +198,8 @@ final class VoiceAgentViewModel: ObservableObject {
             voiceCommandService.isBargeInPaused = false
             if isSessionActive {
                 agentState = .listening
-                resumeListeningAfterSpeaking()
+                // Dazwischengeredet: die Äußerung des Nutzers läuft schon, kein neues Folgefenster darüber.
+                if voiceCommandService.state != .listening { resumeListeningAfterSpeaking() }
             } else {
                 agentState = .idle
             }
@@ -203,6 +216,7 @@ final class VoiceAgentViewModel: ObservableObject {
     }
 
     func voiceStateChanged(_ newState: VoiceCommandService.ListeningState) {
+        defer { updateMusicDuck() }
         print("[VoiceAgent] VoiceCommandService state changed to: \(newState)")
         switch newState {
         case .idle:
@@ -379,7 +393,15 @@ final class VoiceAgentViewModel: ObservableObject {
     /// would force a fresh Bluetooth HFP negotiation the glasses can't service right after
     /// streaming, leaving the mic deaf). Conversation mode's silence timeout then returns to idle.
     private func resumeListeningAfterSpeaking() {
-        voiceCommandService.enterConversationMode()
+        voiceCommandService.enterConversationMode(window: followUpWindow())
+    }
+
+    /// Länge des Folgefensters nach der Antwort; ohne Fenster (Schalter aus) wird die Sitzung beendet.
+    /// Live-Video und offene Rückfragen brauchen das Fenster immer.
+    private func followUpWindow() -> TimeInterval {
+        let forced = isLiveVideoMode || pendingAnswer != nil
+        return FollowUpLogic.window(reply: aiTranscript, base: FollowUpLogic.seconds,
+                                    enabled: FollowUpLogic.enabled || forced)
     }
 
     /// Apply the preferred audio route: the glasses' Bluetooth mic + speaker when the user wants it
@@ -579,6 +601,8 @@ final class VoiceAgentViewModel: ObservableObject {
                 || self.agentState == .thinking
         }
 
+        voiceCommandService.spokenTextProvider = { [weak self] in self?.aiTranscript ?? "" }
+
         // Wake word detected
         voiceCommandService.onWakeWordDetected = { [weak self] in
             guard let self else { return }
@@ -720,10 +744,15 @@ final class VoiceAgentViewModel: ObservableObject {
                 return
             }
             MetricsCollector.shared.markInterrupted()
+            HapticFeedback.light()
 
-            // Stop TTS immediately
+            // Stop TTS immediately: spoken sentence, queued sentences and the rest of the stream.
+            MetricsCollector.shared.markSpokeDone()
             self.ttsService.stop()
+            self.ttsStreaming = false
             NeuralSpeech.stopAll()
+            self.audioPlayback.stop()
+            self.agentState = .listening
 
             // Stop current AI response
             Task {

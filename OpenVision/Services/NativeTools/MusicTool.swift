@@ -18,6 +18,9 @@ struct MusicTool: NativeTool {
         "type": "object",
         "properties": [
             "query": ["type": "string", "description": "Song, artist or playlist to play (only for action play)"],
+            "stream_url": ["type": "string", "description": "Ready audio link from the Brain (relative like /nova/api/... or absolute); played directly, no search"],
+            "title": ["type": "string", "description": "Title belonging to stream_url (optional)"],
+            "artist": ["type": "string", "description": "Artist belonging to stream_url (optional)"],
             "action": ["type": "string", "description": "play (default), pause, resume, stop, louder or quieter"],
             "service": ["type": "string", "description": "Optional: spotify or apple_music (only used if the Brain finds no audio)"]
         ],
@@ -26,8 +29,13 @@ struct MusicTool: NativeTool {
 
     func execute(args: [String: Any]) async throws -> String {
         let query = (args["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let action = MusicLogic.action(from: args["action"] as? String, hasQuery: !query.isEmpty)
+        let direct = MusicLogic.parseTrack(args)   // stream_url vom Gehirn: ohne Suche abspielen
+        let action = MusicLogic.action(from: args["action"] as? String, hasQuery: !query.isEmpty || direct != nil)
         if action != .play { return await MainActor.run { MusicPlayer.shared.control(action) } }
+        if let direct, let api = await MainActor.run(body: { NovaAPI(settings: SettingsManager.shared.settings) }) {
+            if await MusicPlayer.shared.play(direct, api: api) { return MusicLogic.nowPlaying(direct) }
+            return "Das Stück ließ sich nicht abspielen."
+        }
         guard !query.isEmpty else { return "Was soll ich spielen?" }
 
         if let api = await MainActor.run(body: { NovaAPI(settings: SettingsManager.shared.settings) }) {

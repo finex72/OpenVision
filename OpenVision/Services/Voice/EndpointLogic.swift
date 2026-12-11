@@ -53,20 +53,25 @@ enum EndpointLogic {
     }
 
     /// Wie lange Stille nach dem Ende der Sprache abgewartet wird, bevor abgeschickt wird.
-    static func requiredSilence(for transcript: String) -> TimeInterval {
-        if looksOpen(transcript) { return openSilence }
-        if looksClosed(transcript) { return closedSilence }
-        return normalSilence
+    /// Im Folgefenster (ohne Weckwort) etwas großzügiger: dort fällt man leichter ins Zögern.
+    static let followUpExtra: TimeInterval = 0.3
+
+    static func requiredSilence(for transcript: String, followUp: Bool = false) -> TimeInterval {
+        let base: TimeInterval
+        if looksOpen(transcript) { base = openSilence }
+        else if looksClosed(transcript) { base = closedSilence }
+        else { base = normalSilence }
+        return followUp ? base + followUpExtra : base
     }
 
     /// Wartezeit ab dem Moment, in dem die Stimmerkennung "Ende" meldet (sie hat schon `vadHysteresis` gewartet).
-    static func delayAfterVADEnd(for transcript: String) -> TimeInterval {
-        max(0.2, requiredSilence(for: transcript) - vadHysteresis)
+    static func delayAfterVADEnd(for transcript: String, followUp: Bool = false) -> TimeInterval {
+        max(0.2, requiredSilence(for: transcript, followUp: followUp) - vadHysteresis)
     }
 
     /// Wartezeit ab dem letzten Teilergebnis, wenn nur Text zur Verfügung steht.
-    static func delayAfterLastPartial(for transcript: String) -> TimeInterval {
-        requiredSilence(for: transcript) + transcriptOnlyExtra
+    static func delayAfterLastPartial(for transcript: String, followUp: Bool = false) -> TimeInterval {
+        requiredSilence(for: transcript, followUp: followUp) + transcriptOnlyExtra
     }
 
     /// Reicht das Gesprochene für eine Äußerung? (Dauer in Sekunden, Text darf leer sein, wenn Whisper übernimmt.)

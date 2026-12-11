@@ -143,7 +143,7 @@ final class TTSService: NSObject, ObservableObject {
     private func enqueue(_ text: String) {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = selectedVoice
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.rate = SpeechTempo.rate(factor: UserDefaults.standard.object(forKey: SpeechTempo.key) as? Double)
         utterance.pitchMultiplier = 1.0
         utterance.volume = 1.0
         pendingUtterances += 1

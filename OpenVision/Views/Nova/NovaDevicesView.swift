@@ -29,9 +29,7 @@ struct NovaDevicesView: View {
     @EnvironmentObject var glassesManager: GlassesManager
     @AppStorage("speechLocale") private var speechLocale = "de-DE"
     @AppStorage(MusicTool.shortcutKey) private var musicShortcut = ""
-    @AppStorage(BrainVoice.selectionKey) private var novaVoice = "brain"
-    @AppStorage(BrainVoice.voiceKey) private var brainVoiceName = ""
-    @State private var brainVoices: [String] = []
+    @AppStorage(SpeechTempo.key) private var speechTempo = 1.0
 
     let openSheet: (NovaSheet) -> Void
 
@@ -59,7 +57,6 @@ struct NovaDevicesView: View {
         }
         .task {
             await store.loadDevices()
-            if let api = store.api { brainVoices = await api.ttsVoices() }
         }
         .onChange(of: settingsManager.settings.fastCameraEnabled) { _, on in
             Task { await store.syncFastCamera(on, settingsManager.settings.fastCameraInterval) }
@@ -214,27 +211,38 @@ struct NovaDevicesView: View {
     private var voiceCard: some View {
         NovaGlowCard(padding: 18) {
             NovaSettingRow(icon: "speaker.wave.2", title: "Stimme",
-                           detail: novaVoice == "system"
-                               ? "System: die beste deutsche Stimme auf dem iPhone. Schnell, klingt aber nach Roboter."
-                               : "Brain: natürliche Stimme von deinem Gehirn. Ist sie zu langsam oder nicht erreichbar, spricht die Systemstimme.") { EmptyView() }
-            HStack(spacing: 8) {
-                NovaChip(text: "Brain", selected: novaVoice != "system") { novaVoice = "brain" }
-                NovaChip(text: "System", selected: novaVoice == "system") { novaVoice = "system" }
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 10)
-            if novaVoice != "system", brainVoices.count > 1 {
-                // Die Stimmen, die das Gehirn anbietet (leer = sein Standard).
+                           detail: "Nova spricht mit der Stimme deines iPhones, standardmäßig mit der besten deutschen, die installiert ist. Bessere Stimmen lädst du in iOS unter Bedienungshilfen, Gesprochene Inhalte, Stimmen.") { EmptyView() }
+            let voices = TTSService.availableVoices(for: "de")
+            if voices.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        NovaChip(text: "Standard", selected: brainVoiceName.isEmpty) { brainVoiceName = "" }
-                        ForEach(brainVoices, id: \.self) { v in
-                            NovaChip(text: v, selected: brainVoiceName == v) { brainVoiceName = v }
+                        NovaChip(text: "Automatisch", selected: settingsManager.settings.selectedVoiceIdentifier == nil) {
+                            settingsManager.settings.selectedVoiceIdentifier = nil
+                            TTSService.shared.speak("Hallo, so klinge ich.")
+                        }
+                        ForEach(voices, id: \.identifier) { v in
+                            NovaChip(text: "\(v.name) (\(TTSService.qualityDisplayName(v.quality)))",
+                                     selected: settingsManager.settings.selectedVoiceIdentifier == v.identifier) {
+                                settingsManager.settings.selectedVoiceIdentifier = v.identifier
+                                TTSService.shared.speak("Hallo, so klinge ich.")
+                            }
                         }
                     }
                 }
-                .padding(.top, 8)
+                .padding(.top, 10)
             }
+            Text("Tempo")
+                .font(.novaSystem(size: 14)).foregroundColor(NovaInk.text2).padding(.top, 12)
+            HStack(spacing: 8) {
+                ForEach([("Langsamer", 0.85), ("Normal", 1.0), ("Schneller", 1.15)], id: \.0) { label, f in
+                    NovaChip(text: label, selected: abs(speechTempo - f) < 0.01) {
+                        speechTempo = f
+                        TTSService.shared.speak("Hallo, so klinge ich.")
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 6)
         }
     }
 

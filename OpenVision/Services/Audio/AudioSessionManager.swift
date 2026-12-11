@@ -156,9 +156,15 @@ final class AudioSessionManager {
     /// routes output to the quiet earpiece — which is why phone-only audio was inaudible.
     /// `.allowBluetoothA2DP` still lets AirPods / other Bluetooth audio work when present.
     func configureForPhone() throws {
+        // Über den Lautsprecher hört das Mikro Nova selbst: Modus .voiceChat schaltet die systemeigene
+        // Sprachverarbeitung (Echounterdrückung) zu, damit Dazwischenreden nicht Novas Stimme für den
+        // Nutzer hält. Nicht bei Bluetooth-Ausgabe (AirPods, Auto): dort würde .voiceChat auf das
+        // schmale Telefonprofil zwingen. Die Brille nutzt configureForGlasses (.default, bewusst).
+        let bluetoothPorts: [AVAudioSession.Port] = [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE]
+        let bluetoothOut = audioSession.currentRoute.outputs.contains { bluetoothPorts.contains($0.portType) }
         try audioSession.setCategory(
             .playAndRecord,
-            mode: .default,
+            mode: bluetoothOut ? .default : .voiceChat,
             options: [.defaultToSpeaker, .allowBluetoothA2DP]
         )
         try audioSession.setActive(true)

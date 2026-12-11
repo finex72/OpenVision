@@ -167,6 +167,7 @@ struct NovaConversationView: View {
             if phase == .listening || phase == .speaking, !reduceMotion {
                 NovaVoiceLine(active: true).frame(height: 40)
             }
+            if phase == .listening { NovaFollowUpIndicator() }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Nova: \(NovaPhaseLogic.label(phase))")
@@ -179,7 +180,7 @@ struct NovaConversationView: View {
         case .starting: return "Die Stimme wird verbunden."
         case .listening: return heard.isEmpty ? "Sprich einfach los." : nil
         case .thinking: return "Einen Augenblick."
-        case .speaking: return "Sag „Stopp“ oder tippe auf Stopp, um Nova zu unterbrechen."
+        case .speaking: return "Rede einfach dazwischen oder sag „Stopp“, um Nova zu unterbrechen."
         case .live: return "Sag „Stopp Video“, um zu beenden."
         case .tool: return nil
         }

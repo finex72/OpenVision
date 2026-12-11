@@ -43,6 +43,18 @@ final class MusicPlayer {
     private let player = AVPlayer()
     var isActive: Bool { player.currentItem != nil }
 
+    /// Lautstärke, die der Nutzer gewählt hat; die Leiser-Stufe beim Sprechen (Ducking) liegt darunter.
+    private var baseVolume: Float = 1
+    private var ducked = false
+    private func applyVolume() { player.volume = baseVolume * (ducked ? MusicLogic.duckFactor : 1) }
+
+    /// Nova spricht oder hört zu: Musik leiser, danach wieder auf die gewählte Lautstärke.
+    func duck(_ on: Bool) {
+        guard ducked != on else { return }
+        ducked = on
+        applyVolume()
+    }
+
     /// Link abspielen. Antwortet erst, wenn klar ist, ob es startet (höchstens ~4 s), und liefert
     /// false, wenn die Datei nicht abspielbar ist.
     func play(_ track: MusicLogic.Track, api: NovaAPI) async -> Bool {
@@ -55,7 +67,7 @@ final class MusicPlayer {
             : AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: item)
-        player.volume = 1
+        applyVolume()
         player.play()
         for _ in 0..<40 {   // 4 s
             switch item.status {
@@ -78,13 +90,13 @@ final class MusicPlayer {
         case .resume, .play: player.play(); return "Weiter."
         case .stop: player.pause(); player.replaceCurrentItem(with: nil); return "Musik aus."
         case .louder:
-            guard let v = MusicLogic.volume(player.volume, louder: true) else {
+            guard let v = MusicLogic.volume(baseVolume, louder: true) else {
                 return "Lauter geht nicht, stell die Lautstärke am Handy höher."
             }
-            player.volume = v; return "Lauter."
+            baseVolume = v; applyVolume(); return "Lauter."
         case .quieter:
-            guard let v = MusicLogic.volume(player.volume, louder: false) else { return "Leiser geht nicht." }
-            player.volume = v; return "Leiser."
+            guard let v = MusicLogic.volume(baseVolume, louder: false) else { return "Leiser geht nicht." }
+            baseVolume = v; applyVolume(); return "Leiser."
         }
     }
 }

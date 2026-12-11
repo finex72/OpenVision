@@ -25,6 +25,9 @@ final class VoiceCommandService: ObservableObject {
     @Published var isListening: Bool = false
     @Published var currentTranscription: String = ""
     @Published var authorizationStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
+    /// Folgefenster: Ende und Länge, solange das Mikro nach einer Antwort ohne Weckwort offen ist (sonst nil).
+    @Published private(set) var followUpEndsAt: Date?
+    private(set) var followUpTotal: TimeInterval = 0
 
     // MARK: - Listening State
 
@@ -81,6 +84,11 @@ final class VoiceCommandService: ObservableObject {
 
     /// Returns true if TTS is currently playing (allows wake word to interrupt)
     var shouldAllowInterrupt: (() -> Bool)?
+
+    /// Text, den Nova gerade spricht (für die Echo-Erkennung beim Dazwischenreden).
+    var spokenTextProvider: (() -> String)?
+    /// Echo-Text des Dazwischenredens: Wörter daraus gehören nicht zur Äußerung des Nutzers.
+    private var bargeInEcho: String?
 
     // MARK: - Speech Recognition
 
@@ -199,7 +207,7 @@ final class VoiceCommandService: ObservableObject {
             guard Date() >= self.echoGuardUntil else { return }   // Nova's own tail, not the user
             if !self.hasVoiceThisTurn {
                 self.hasVoiceThisTurn = true
-                self.conversationTimeoutTimer?.invalidate()
+                self.cancelConversationTimeout()
                 // The user is talking: now the long limit counts, not the 10 s "nobody said anything".
                 self.startCommandTimeout(EndpointLogic.maxTurnSeconds)
             }
@@ -220,10 +228,11 @@ final class VoiceCommandService: ObservableObject {
         guard EndpointLogic.isLongEnough(speechSeconds: recorder.liveSeconds, transcript: currentTranscription) else { return }
 
         let text = currentTranscription
-        print("[VoiceCommand] Pause erkannt, warte \(EndpointLogic.delayAfterVADEnd(for: text) + extraDelay)s: '\(text)'")
+        let followUp = state == .conversationMode
+        print("[VoiceCommand] Pause erkannt, warte \(EndpointLogic.delayAfterVADEnd(for: text, followUp: followUp) + extraDelay)s: '\(text)'")
         NovaTimeline.shared.begin("ende_sprache")
         MetricsCollector.shared.markSpeechEnd()
-        scheduleCommit(after: EndpointLogic.delayAfterVADEnd(for: text) + extraDelay)
+        scheduleCommit(after: EndpointLogic.delayAfterVADEnd(for: text, followUp: followUp) + extraDelay)
         // Brain-Whisper already listens to the audio while we wait out the pause.
         if speculative == nil, !EndpointLogic.looksOpen(text), isBrainTranscriptionOn {
             if let task = makeBrainTask() { speculative = (speechEpoch, task) }
@@ -450,7 +459,7 @@ final class VoiceCommandService: ObservableObject {
         silenceTimer = nil
         commandTimeoutTimer?.invalidate()
         commandTimeoutTimer = nil
-        conversationTimeoutTimer?.invalidate()
+        cancelConversationTimeout()
         conversationTimeoutTimer = nil
 
         isListening = false
@@ -464,7 +473,8 @@ final class VoiceCommandService: ObservableObject {
     }
 
     /// Enter conversation mode (no wake word needed for follow-ups)
-    func enterConversationMode() {
+    func enterConversationMode(window: TimeInterval = 7) {
+        bargeInEcho = nil
         // Restart recognition to clear accumulated transcription
         restartRecognition()
         recorder.markTurnStart(preroll: 0)
@@ -479,9 +489,9 @@ final class VoiceCommandService: ObservableObject {
         echoGuardUntil = Date().addingTimeInterval(0.5)
 
         // Start conversation timeout (exits if nobody speaks for a few seconds)
-        startConversationTimeout()
+        startConversationTimeout(window)
 
-        print("[VoiceCommand] Entered conversation mode")
+        print("[VoiceCommand] Entered conversation mode (\(window) s)")
     }
 
     /// Restart speech recognition to clear buffer
@@ -578,7 +588,7 @@ final class VoiceCommandService: ObservableObject {
         vadCommitPending = false
         silenceTimer?.invalidate()
         silenceTimer = nil
-        conversationTimeoutTimer?.invalidate()
+        cancelConversationTimeout()
         conversationTimeoutTimer = nil
         hasSpokenThisTurn = false
         hasVoiceThisTurn = false
@@ -592,13 +602,28 @@ final class VoiceCommandService: ObservableObject {
     }
 
     /// Start conversation timeout (auto-exit after silence)
-    private func startConversationTimeout() {
-        conversationTimeoutTimer?.invalidate()
-        conversationTimeoutTimer = Timer.scheduledTimer(withTimeInterval: 7.0, repeats: false) { [weak self] _ in
+    private func startConversationTimeout(_ window: TimeInterval) {
+        cancelConversationTimeout()
+        followUpTotal = window
+        followUpEndsAt = window > 0 ? Date().addingTimeInterval(window) : nil
+        conversationTimeoutTimer = Timer.scheduledTimer(withTimeInterval: window, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 self?.handleConversationTimeout()
             }
         }
+    }
+
+    private func cancelConversationTimeout() {
+        conversationTimeoutTimer?.invalidate()
+        conversationTimeoutTimer = nil
+        followUpEndsAt = nil
+    }
+
+    /// Kein Folgefenster (abgeschaltet): wie ein abgelaufenes Fenster, zurück zum Weckwort.
+    func closeFollowUpWindow() {
+        guard state == .conversationMode else { return }
+        exitConversationMode()
+        onConversationTimeout?()
     }
 
     /// Handle conversation timeout - exit if user hasn't spoken
@@ -660,7 +685,9 @@ final class VoiceCommandService: ObservableObject {
                 ? WakeWordLogic.strippingWakeWord(transcription, extraPhrases: legacyWakePhrases)
                 : transcription.trimmingCharacters(in: .whitespacesAndNewlines)
             let previous = currentTranscription
-            currentTranscription = EndpointLogic.merge(prefix: carriedText, current: command)
+            // Nach dem Dazwischenreden steckt Novas eigene Stimme noch im Erkennungspuffer: herausfiltern.
+            let heard = bargeInEcho.map { EchoLogic.userPart(heard: command, spoken: $0) } ?? command
+            currentTranscription = EndpointLogic.merge(prefix: carriedText, current: heard)
 
             // Local stop while Nova speaks or thinks: no Brain round trip, no wake word needed.
             if (shouldAllowInterrupt?() ?? false), WakeWordLogic.isStopCommand(transcription) {
@@ -672,7 +699,7 @@ final class VoiceCommandService: ObservableObject {
             if currentTranscription.count > 3 {
                 hasSpokenThisTurn = true
                 // Cancel conversation timeout since user is speaking
-                conversationTimeoutTimer?.invalidate()
+                cancelConversationTimeout()
                 if !hasVoiceThisTurn { hasVoiceThisTurn = true; startCommandTimeout(EndpointLogic.maxTurnSeconds) }
             }
 
@@ -740,6 +767,17 @@ final class VoiceCommandService: ObservableObject {
                 return
             }
 
+            // Dazwischenreden: Nova spricht, und im Mikro sind Wörter, die nicht zu ihrem Text passen. Sofort
+            // unterbrechen; die Äußerung wird danach wie jede andere verarbeitet. Echo der eigenen Stimme
+            // zählt nicht (EchoLogic), dazu läuft die Sitzung im Modus .voiceChat (Echounterdrückung).
+            if allowInterrupt, isBargeInPaused, FollowUpLogic.bargeInEnabled {
+                let spoken = spokenTextProvider?() ?? ""
+                if EchoLogic.isBargeIn(heard: transcription, spoken: spoken) {
+                    handleBargeIn(heard: transcription, spoken: spoken)
+                    return
+                }
+            }
+
             // NOTE: no naive "any speech" barge-in here. detectSpeechStart is just `count > 3`, so
             // during the processing→speaking window it fired on our OWN audio — the command echo
             // (before TTS starts, when isBargeInPaused is still false) and the reply the mic hears
@@ -757,6 +795,7 @@ final class VoiceCommandService: ObservableObject {
     /// Halt output and go quiet; clears the recognizer buffer.
     private func fireStop() {
         print("[VoiceCommand] Stop phrase — halting locally")
+        bargeInEcho = nil
         MetricsCollector.shared.count("stop_local")
         onStopCommand?()
         currentTranscription = ""
@@ -812,6 +851,7 @@ final class VoiceCommandService: ObservableObject {
         }
 
         wakeCarry = true
+        bargeInEcho = nil
         wakeHadCommand = !carried.isEmpty
 
         // Play activation sound (not over a question that is already being spoken)
@@ -833,7 +873,7 @@ final class VoiceCommandService: ObservableObject {
         startCommandTimeout(hasSpokenThisTurn ? EndpointLogic.maxTurnSeconds : EndpointLogic.noSpeechSeconds)
 
         if hasSpokenThisTurn {
-            conversationTimeoutTimer?.invalidate()
+            cancelConversationTimeout()
             // The user may have finished the sentence before the partial result arrived.
             noteTranscriptChanged()
             if speechDetector.isAvailable, !vadSpeaking { handleSpeechEnded(extraDelay: 0.3) }
@@ -886,6 +926,7 @@ final class VoiceCommandService: ObservableObject {
             return
         }
         speculative = nil
+        bargeInEcho = nil
         let wasConversation = state == .conversationMode
         // Committed: hold the turn and clear Apple's buffer so the stale words can't re-trigger.
         state = .processing
@@ -935,6 +976,7 @@ final class VoiceCommandService: ObservableObject {
 
         print("[VoiceCommand] Command captured: \(command)")
         MetricsCollector.shared.count("command_captured")
+        bargeInEcho = nil
 
         state = .processing
         silenceTimer?.invalidate()
@@ -959,15 +1001,23 @@ final class VoiceCommandService: ObservableObject {
     }
 
     /// Handle barge-in (user interrupts AI)
-    private func handleBargeIn() {
-        print("[VoiceCommand] Barge-in detected")
+    private func handleBargeIn(heard: String, spoken: String) {
+        let user = EchoLogic.userPart(heard: heard, spoken: spoken)
+        print("[VoiceCommand] Barge-in detected: '\(user)'")
+        MetricsCollector.shared.count("barge_in")
+        bargeInEcho = spoken
+        wakeHadCommand = true   // kein Signalton über der laufenden Frage
+        recorder.markTurnStart(preroll: 1.5)
         state = .listening
+        carriedText = ""
+        currentTranscription = user
+        hasSpokenThisTurn = true
+        hasVoiceThisTurn = true
+        speechEpoch += 1
+        speculative?.task.cancel(); speculative = nil
+        startCommandTimeout(EndpointLogic.maxTurnSeconds)
+        resetSilenceTimer()
         onInterruption?()
-    }
-
-    /// Detect if user started speaking
-    private func detectSpeechStart(in text: String) -> Bool {
-        return text.count > 3 // Simple heuristic
     }
 
     // MARK: - Timers
@@ -977,7 +1027,7 @@ final class VoiceCommandService: ObservableObject {
     /// transcript-only fallback timer, which waits longer because partials arrive in bursts.
     private func noteTranscriptChanged() {
         if vadCommitPending {
-            scheduleCommit(after: EndpointLogic.delayAfterVADEnd(for: currentTranscription))
+            scheduleCommit(after: EndpointLogic.delayAfterVADEnd(for: currentTranscription, followUp: state == .conversationMode))
         } else if !vadSpeaking {
             resetSilenceTimer()
         }
@@ -987,7 +1037,7 @@ final class VoiceCommandService: ObservableObject {
     private func resetSilenceTimer() {
         guard !vadSpeaking else { return }
         silenceTimer?.invalidate()
-        let delay = EndpointLogic.delayAfterLastPartial(for: currentTranscription)
+        let delay = EndpointLogic.delayAfterLastPartial(for: currentTranscription, followUp: state == .conversationMode)
         silenceTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.vadSpeaking else { return }

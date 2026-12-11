@@ -88,6 +88,7 @@ struct NovaHomeView: View {
                 .font(.novaSystem(size: 16))
                 .foregroundColor(NovaInk.text.opacity(0.7))
                 .padding(.top, 6)
+            if phase == .listening { NovaFollowUpIndicator().padding(.top, 10) }
             Spacer(minLength: 24)
             HStack(spacing: 10) {
                 Button {

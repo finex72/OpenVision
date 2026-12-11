@@ -546,3 +546,15 @@ extension CloudTTSService {
         "alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova", "onyx", "sage", "shimmer", "verse",
     ].map { CloudVoice(id: $0, name: $0.capitalized, gender: "") }
 }
+
+extension CloudTTSService {
+    /// Dateiendung nach den ersten Bytes: das Gehirn darf WAV, MP3 oder M4A schicken.
+    nonisolated static func audioExtension(for data: Data) -> String {
+        let head = [UInt8](data.prefix(12))
+        if head.count >= 4, head[0] == 0x52, head[1] == 0x49, head[2] == 0x46, head[3] == 0x46 { return "wav" }   // RIFF
+        if head.count >= 8, head[4] == 0x66, head[5] == 0x74, head[6] == 0x79, head[7] == 0x70 { return "m4a" }   // ftyp
+        if head.count >= 3, head[0] == 0x49, head[1] == 0x44, head[2] == 0x33 { return "mp3" }                   // ID3
+        if head.count >= 2, head[0] == 0xFF, head[1] & 0xE0 == 0xE0 { return "mp3" }                              // Frame-Sync
+        return "wav"
+    }
+}

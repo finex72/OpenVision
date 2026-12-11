@@ -1,5 +1,5 @@
 // Nova - BrainVoiceTests.swift
-// Musik-Logik, Brain-Antworten (Whisper, Stimmen) und Audioformat-Erkennung. Reine Logik, kein Netz.
+// Musik-Logik, Brain-Antworten (Whisper) und Audioformat-Erkennung. Reine Logik, kein Netz.
 
 import XCTest
 @testable import OpenVision
@@ -15,6 +15,16 @@ final class BrainVoiceTests: XCTestCase {
         XCTAssertNil(MusicLogic.parseTrack(["title": "x"]))
         XCTAssertNil(MusicLogic.parseTrack("kaputt"))
         XCTAssertEqual(MusicLogic.parseTrack(["url": "/a"])?.title, "")
+    }
+
+    func testStreamUrlFromBrainTool() {
+        let t = MusicLogic.parseTrack(["stream_url": "/nova/api/music/stream/abc", "title": "Lied", "artist": "Band"])
+        XCTAssertEqual(t, MusicLogic.Track(title: "Lied", artist: "Band", url: "/nova/api/music/stream/abc"))
+        // stream_url gewinnt, wenn beides da ist
+        XCTAssertEqual(MusicLogic.parseTrack(["stream_url": "/a", "url": "/b"])?.url, "/a")
+        XCTAssertNil(MusicLogic.parseTrack(["stream_url": "  "]))
+        XCTAssertEqual(MusicLogic.action(from: nil, hasQuery: true), .play)
+        XCTAssertEqual(MusicLogic.duckFactor, 0.25)
     }
 
     func testSpokenSentencesAreShortGerman() {
@@ -51,29 +61,6 @@ final class BrainVoiceTests: XCTestCase {
         XCTAssertEqual(bare.text, "Hallo"); XCTAssertFalse(bare.noSpeech); XCTAssertNil(bare.confidence)
         XCTAssertTrue(NovaAPI.parseTranscribe(["no_speech": true]).noSpeech)
         XCTAssertEqual(NovaAPI.parseTranscribe([:]).text, "")
-    }
-
-    // MARK: Stimmen
-
-    func testVoiceListFormats() {
-        XCTAssertEqual(NovaAPI.parseVoices(["anna", "ben"]), ["anna", "ben"])
-        XCTAssertEqual(NovaAPI.parseVoices(["voices": ["anna"]]), ["anna"])
-        XCTAssertEqual(NovaAPI.parseVoices(["voices": [["id": "a1", "name": "Anna"], ["name": "Ben"]]]), ["a1", "Ben"])
-        XCTAssertEqual(NovaAPI.parseVoices("x"), [])
-    }
-
-    @MainActor
-    func testBrainVoicePausesAfterFailure() {
-        BrainVoice.noteSuccess()
-        XCTAssertEqual(BrainVoice.pausedUntil, .distantPast)
-        let now = Date()
-        BrainVoice.noteFailure(now: now)
-        XCTAssertEqual(BrainVoice.pausedUntil, now.addingTimeInterval(BrainVoice.pause))
-        BrainVoice.noteSuccess()
-    }
-
-    func testClipDeadlineIsAtMost1200ms() {
-        XCTAssertEqual(BrainVoice.deadline, 1.2)
     }
 
     // MARK: Audioformat

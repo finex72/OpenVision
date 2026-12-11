@@ -12,6 +12,9 @@ struct NovaSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("novaAppearance") private var appearance = "system"
     @AppStorage(NovaHaptics.key) private var haptics = true
+    @AppStorage(FollowUpLogic.enabledKey) private var followUp = true
+    @AppStorage(FollowUpLogic.secondsKey) private var followUpSeconds = FollowUpLogic.defaultSeconds
+    @AppStorage(FollowUpLogic.bargeInKey) private var bargeIn = true
     @State private var checking = false
 
     var body: some View {
@@ -23,6 +26,7 @@ struct NovaSettingsView: View {
                         NovaScreenTitle(title: "Einstellungen")
                         connectionCard
                         wakeCard
+                        talkCard
                         displayCard
                         if store.guestSupported { guestCard }
                         advancedCard
@@ -98,6 +102,34 @@ struct NovaSettingsView: View {
                 NovaField(placeholder: "Weckwort, z. B. Hey Nova", text: $settingsManager.settings.wakeWord, icon: "quote.bubble")
                     .autocorrectionDisabled()
                     .padding(.top, 10)
+            }
+        }
+    }
+
+    // MARK: Gespräch
+
+    private var talkCard: some View {
+        NovaGlowCard(padding: 18) {
+            NovaSettingRow(icon: "bubble.left.and.bubble.right", title: "Folgefenster",
+                           detail: "Nach einer Antwort hört Nova noch kurz zu. Du sprichst einfach weiter, ohne Weckwort. Bei einer Rückfrage wartet Nova länger.") {
+                NovaToggle(isOn: $followUp)
+            }
+            if followUp {
+                Text("Folgefenster (Sekunden)")
+                    .font(.novaSystem(size: 14)).foregroundColor(NovaInk.text2).padding(.top, 12)
+                HStack(spacing: 8) {
+                    ForEach([3.0, 5.0, 8.0, 12.0], id: \.self) { s in
+                        NovaChip(text: "\(Int(s))", selected: followUpSeconds == s) { followUpSeconds = s }
+                            .accessibilityLabel("\(Int(s)) Sekunden")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 6)
+            }
+            Divider().background(NovaInk.line).padding(.vertical, 12)
+            NovaSettingRow(icon: "hand.raised", title: "Dazwischenreden",
+                           detail: "Wenn du redest, während Nova spricht, hört Nova sofort auf und hört dir zu. „Stopp“ geht immer.") {
+                NovaToggle(isOn: $bargeIn)
             }
         }
     }
