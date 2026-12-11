@@ -619,13 +619,6 @@ final class VoiceCommandService: ObservableObject {
         followUpEndsAt = nil
     }
 
-    /// Kein Folgefenster (abgeschaltet): wie ein abgelaufenes Fenster, zurück zum Weckwort.
-    func closeFollowUpWindow() {
-        guard state == .conversationMode else { return }
-        exitConversationMode()
-        onConversationTimeout?()
-    }
-
     /// Handle conversation timeout - exit if user hasn't spoken
     private func handleConversationTimeout() {
         guard state == .conversationMode else { return }
