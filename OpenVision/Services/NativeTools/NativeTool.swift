@@ -62,7 +62,7 @@ final class NativeToolRegistry {
             CallTool(),
             IdentifySongTool(),
             MusicTool(),
-        ]
+        ] + ParityTools.all  // Siri/Apple-Intelligence-Parität (Parity*.swift)
         var map: [String: NativeTool] = [:]
         for t in all { map[t.name] = t }
         tools = map
