@@ -43,6 +43,8 @@ struct NovaJob: Equatable, Identifiable {
     var question: String
     var started: Double?
     var doneTs: Double?
+    /// Das Brain weiß, dass die Ansage schon gesprochen wurde (sonst käme sie nach jedem App-Start noch einmal).
+    var acked: Bool = false
 }
 
 enum NovaJobsResult: Equatable {
@@ -71,7 +73,8 @@ enum NovaJobParser {
                            say: text("say"),
                            question: text("question"),
                            started: (d["started"] as? NSNumber)?.doubleValue,
-                           doneTs: (d["done_ts"] as? NSNumber)?.doubleValue)
+                           doneTs: (d["done_ts"] as? NSNumber)?.doubleValue,
+                           acked: (d["acked"] as? Bool) ?? false)
         }
     }
 
@@ -133,6 +136,7 @@ struct NovaJobAnnouncer {
             return NovaJobAnnouncement(key: key(job), jobID: job.id, text: t, listenAfter: true, needsAck: false)
         }
         if job.status.isFinished {
+            if job.acked { return nil }
             let fallback = job.status == .done ? "„\(title)“ ist fertig." : "„\(title)“ ist fehlgeschlagen."
             return NovaJobAnnouncement(key: key(job), jobID: job.id, text: job.say.isEmpty ? fallback : job.say,
                                        listenAfter: false, needsAck: true)
@@ -153,6 +157,9 @@ struct NovaJobAnnouncer {
     }
 
     mutating func didAck(_ jobID: String) { pendingAcks.removeAll { $0 == jobID } }
+
+    /// Nach einem App-Neustart: was schon gesprochen wurde, bleibt gesprochen.
+    mutating func restore(_ keys: Set<String>) { spoken.formUnion(keys) }
 
     /// Der Nutzer hat die Frage beantwortet oder der Job ist weg: Schlüssel vergessen, die nicht mehr vorkommen.
     mutating func prune(keeping jobs: [NovaJob]) {

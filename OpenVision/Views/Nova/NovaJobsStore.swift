@@ -28,8 +28,10 @@ final class JobsStore: ObservableObject {
     private var acking: Set<String> = []
     private var bag = Set<AnyCancellable>()
     private static let askedKey = "novaJobsNotificationsAsked"
+    private static let spokenKey = "novaJobsSpoken"
 
     private init() {
+        announcer.restore(Set(UserDefaults.standard.stringArray(forKey: Self.spokenKey) ?? []))
         // @Published meldet vor dem Setzen: den neuen Wert aus dem Closure nehmen, nicht aus der Eigenschaft lesen.
         VoiceAgentViewModel.shared.$isSessionActive.removeDuplicates()
             .sink { [weak self] v in self?.sessionActive = v; self?.updateLoop() }
@@ -119,8 +121,11 @@ final class JobsStore: ObservableObject {
                 self.speakingJob = false   // Der Zustandswechsel stößt es später wieder an.
                 return
             }
-            await VoiceAgentViewModel.shared.speakJobLine(a.text)
+            // Läuft gerade ein Gespräch, kündigt Nova das Ergebnis kurz an, statt einfach loszureden.
+            let lead = (!a.listenAfter && self.sessionActive) ? "Kurze Info, ich habe etwas gefunden. " : ""
+            await VoiceAgentViewModel.shared.speakJobLine(lead + a.text)
             self.announcer.didSpeak(a)
+            UserDefaults.standard.set(Array(self.announcer.spoken.suffix(200)), forKey: Self.spokenKey)
             self.speakingJob = false
             if a.needsAck { await self.ack(a.jobID) }
             if a.listenAfter { VoiceAgentViewModel.shared.listenForJobAnswer() }

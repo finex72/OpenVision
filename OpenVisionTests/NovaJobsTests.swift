@@ -11,6 +11,29 @@ final class NovaJobsTests: XCTestCase {
         NovaJob(id: id, title: title, status: status, say: say, question: question, started: started, doneTs: done)
     }
 
+    // MARK: Nicht doppelt ansagen (App-Neustart)
+
+    func testAckedJobIsNeverAnnouncedAgain() {
+        var j = job("x", .done, say: "Fertig.", done: 5)
+        j.acked = true
+        XCTAssertNil(NovaJobAnnouncer.announcement(for: j))
+        XCTAssertNil(NovaJobAnnouncer().next(jobs: [j]))
+    }
+
+    func testRestoredSpokenKeysStaySpoken() {
+        let j = job("y", .done, say: "Fertig.", done: 5)
+        var a = NovaJobAnnouncer()
+        XCTAssertNotNil(a.next(jobs: [j]))
+        a.restore([NovaJobAnnouncer.key(j)])
+        XCTAssertNil(a.next(jobs: [j]))
+    }
+
+    func testParserReadsAckedFlag() {
+        let json = #"{"jobs":[{"id":"a","status":"done","say":"x","acked":true},{"id":"b","status":"done","say":"y"}]}"#
+        let jobs = NovaJobParser.parse(try! JSONSerialization.jsonObject(with: Data(json.utf8)))
+        XCTAssertEqual(jobs.map(\.acked), [true, false])
+    }
+
     // MARK: Lesen
 
     func testParseFullAndUnknownFields() {
