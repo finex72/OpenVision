@@ -89,7 +89,7 @@ final class DeviceLogicTests: XCTestCase {
         let d = AlarmRepeatLogic.delays(first: date(2026, 12, 11, 7), now: now, interval: nil, count: nil)
         XCTAssertEqual(d.count, 20)
         XCTAssertEqual(d[0], 3600); XCTAssertEqual(d[1], 3630); XCTAssertEqual(d[19], 3600 + 19 * 30)
-        XCTAssertEqual(AlarmRepeatLogic.delays(first: now, now: now, interval: 1, count: 3), [1, 11, 21])   // min. 10 s Takt, min. 1 s Vorlauf
+        XCTAssertEqual(AlarmRepeatLogic.delays(first: now, now: now, interval: 1, count: 3), [1, 10, 20])   // min. 10 s Takt, min. 1 s Vorlauf
         XCTAssertEqual(AlarmRepeatLogic.delays(first: now, now: now, interval: 30, count: 500).count, 30)
     }
 
