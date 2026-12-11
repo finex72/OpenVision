@@ -38,7 +38,8 @@ enum ParityContacts {
                 }
                 matches = found
             }
-            return matches.first.map { .found($0) } ?? .missing
+            if let first = matches.first { return .found(first) }
+            return .missing
         } catch {
             return .denied
         }

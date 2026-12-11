@@ -73,8 +73,9 @@ struct ParityPhotosTool: NativeTool {
         if let (from, to) = ParityLogic.dayRange(start: start, end: end) {
             options.predicate = NSPredicate(format: "creationDate >= %@ AND creationDate < %@", from as NSDate, to as NSDate)
         }
-        let album: PHAssetCollectionSubtype? = ["screenshots": .smartAlbumScreenshots, "videos": .smartAlbumVideos,
-                                                "favorites": .smartAlbumFavorites, "selfies": .smartAlbumSelfPortraits][kind]
+        let albums: [String: PHAssetCollectionSubtype] = ["screenshots": .smartAlbumScreenshots, "videos": .smartAlbumVideos,
+                                                          "favorites": .smartAlbumFavorites, "selfies": .smartAlbumSelfPortraits]
+        let album = albums[kind]
         var count = 0
         if let album {
             let collections = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: album, options: nil)
